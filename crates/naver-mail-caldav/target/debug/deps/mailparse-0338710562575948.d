@@ -1,0 +1,11 @@
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\mailparse-0338710562575948.d: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\addrparse.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\body.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\dateparse.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\header.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\headers.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\msgidparse.rs
+
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\libmailparse-0338710562575948.rmeta: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\addrparse.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\body.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\dateparse.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\header.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\headers.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\msgidparse.rs
+
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\lib.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\addrparse.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\body.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\dateparse.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\header.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\headers.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mailparse-0.15.0\src\msgidparse.rs:

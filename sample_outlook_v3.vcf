@@ -1,0 +1,14 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Kim;Chulsoo;;;
+FN:김철수 (Chulsoo Kim)
+ORG:주식회사 마르소프트;개발팀
+TITLE:팀장
+TEL;TYPE=WORK;TYPE=VOICE:02-1234-5678
+TEL;TYPE=CELL;TYPE=VOICE:010-1234-5678
+EMAIL;TYPE=INTERNET:chulsoo.kim@example.com
+ADR;TYPE=WORK:;;서울특별시 강남구 테헤란로 123;;;;
+URL:https://example.com
+NOTE:Outlook vCard 3.0 테스트 연락처
+REV:20261206T120000Z
+END:VCARD

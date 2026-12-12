@@ -1,0 +1,45 @@
+{
+  "name": "marhhub",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5175",
+    "dev:web": "vite --port 5176 --mode web",
+    "build": "tsc -b && vite build",
+    "build:web": "tsc -b && vite build --mode web",
+    "preview": "vite preview --port 4175",
+    "tauri": "dotenv -- tauri",
+    "release": "node scripts/bump-version.js && npm run tauri build && node scripts/postbuild-release.js"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-clipboard-manager": "^2.3.0",
+    "@tauri-apps/plugin-dialog": "^2.7.1",
+    "@tauri-apps/plugin-fs": "^2.5.1",
+    "@tauri-apps/plugin-opener": "^2.5.2",
+    "@tauri-apps/plugin-shell": "^2.3.5",
+    "lucide-react": "^0.548.0",
+    "marked": "^18.4.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "zustand": "^5.0.7"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1116.0",
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.1.7",
+    "@vitejs/plugin-react-swc": "^4.3.3",
+    "archiver": "^5.3.2",
+    "archiver-zip-encryptable": "^1.0.10",
+    "dotenv": "^17.4.2",
+    "dotenv-cli": "^11.0.0",
+    "google-translate-api-x": "^10.7.3",
+    "tailwindcss": "^4.1.11",
+    "typescript": "~5.8.3",
+    "vite": "^7.1.0"
+  }
+}

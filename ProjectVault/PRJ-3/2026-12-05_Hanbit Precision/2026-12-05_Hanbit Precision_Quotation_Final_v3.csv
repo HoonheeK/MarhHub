@@ -1,0 +1,4 @@
+PartNo,Description,Material,MOQ,UnitPrice_KRW,LeadTime_Days
+HB-SV-101,Main Servo Housing,AL6061-T6 Anodized,500,48500,21
+HB-SV-102,Rear Thermal Bracket,SUS304,500,12900,14
+HB-SV-103,EMI Shield Cover,SPCC-Ni,1000,4200,10

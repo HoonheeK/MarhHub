@@ -1,0 +1,10 @@
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\html2text-e9aeab9c09eec178.d: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\macros.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\mod.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\text_renderer.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\markup5ever_rcdom.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\ansi_colours.rs
+
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\libhtml2text-e9aeab9c09eec178.rmeta: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\macros.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\mod.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\text_renderer.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\markup5ever_rcdom.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\ansi_colours.rs
+
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\lib.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\macros.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\mod.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\render\text_renderer.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\markup5ever_rcdom.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\html2text-0.12.6\src\ansi_colours.rs:

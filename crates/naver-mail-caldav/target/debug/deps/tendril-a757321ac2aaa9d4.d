@@ -1,0 +1,12 @@
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\tendril-a757321ac2aaa9d4.d: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\fmt.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\stream.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\buf32.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\tendril.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\utf8_decode.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\util.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\futf.rs
+
+C:\START\09_ProgDrill\Tauri\MarhHub\crates\naver-mail-caldav\target\debug\deps\libtendril-a757321ac2aaa9d4.rmeta: C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\lib.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\fmt.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\stream.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\buf32.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\tendril.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\utf8_decode.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\util.rs C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\futf.rs
+
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\lib.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\fmt.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\stream.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\buf32.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\tendril.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\utf8_decode.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\util.rs:
+C:\Users\k2tek\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tendril-0.5.1\src\futf.rs:
