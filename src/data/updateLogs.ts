@@ -31,6 +31,36 @@ export const updateLogs: UpdateLog[] = [
     "date": "2026-12-12",
     "notes": {
       "ko": [
+        "MarhHub Version 0.1.0 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.1.0 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.1.0 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-12-12",
+    "notes": {
+      "ko": [
+        "첫 릴리스"
+      ],
+      "en": [
+        "first release"
+      ],
+      "ja": [
+        "最初のリリース"
+      ]
+    }
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-12-12",
+    "notes": {
+      "ko": [
         "첫 릴리스"
       ],
       "en": [
