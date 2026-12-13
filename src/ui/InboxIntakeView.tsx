@@ -270,6 +270,7 @@ type ContextMenuState =
 
 const CHANNEL_FILTERS: Array<{ id: string; label: string }> = [
   { id: "all", label: "All" },
+  { id: "outlook-local", label: "Outlook" },
   { id: "ms-graph", label: "MS" },
   { id: "google", label: "Gmail" },
   { id: "naver-personal", label: "Naver" },
@@ -5023,6 +5024,7 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                   className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
                 >
                   <option value="naver-personal">Naver Mail</option>
+                  <option value="outlook-local">Outlook Local (COM)</option>
                   <option value="ms-graph">MS Outlook / Teams</option>
                   <option value="google">Gmail</option>
                   <option value="naver-works">Naver Works</option>

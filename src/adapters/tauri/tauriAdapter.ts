@@ -30,6 +30,8 @@ import type {
   MarhNoteProjectSummary,
   NaverConnectionTestResult,
   NaverServerConfig,
+  OutlookLocalAccount,
+  OutlookLocalTestResult,
   ProjectSpace,
   SaveDraftRequest,
   SaveStorageLocationRequest,
@@ -383,6 +385,28 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
       accountId,
       email,
       provider: provider || null,
+      limit,
+    });
+  }
+
+  async detectOutlookLocalAccounts(): Promise<OutlookLocalAccount[]> {
+    return await invoke<OutlookLocalAccount[]>("hub_detect_outlook_local_accounts");
+  }
+
+  async testOutlookLocalConnection(email: string): Promise<OutlookLocalTestResult> {
+    return await invoke<OutlookLocalTestResult>("hub_test_outlook_local_connection", {
+      email,
+    });
+  }
+
+  async syncOutlookLocal(
+    accountId: string,
+    email: string,
+    limit = 50
+  ): Promise<MailSyncOutcome> {
+    return await invoke<MailSyncOutcome>("hub_sync_outlook_local", {
+      accountId,
+      email,
       limit,
     });
   }

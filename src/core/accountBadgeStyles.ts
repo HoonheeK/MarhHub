@@ -35,6 +35,7 @@ export function getDefaultProviderLabel(
   if (provider === "ms-graph") {
     return kind === "teams-chat" ? "MS Teams" : "MS Outlook";
   }
+  if (provider === "outlook-local") return "Outlook";
   if (provider === "google") return "Gmail";
   if (provider === "naver-works") return "Naver Works";
   if (provider === "yandex") return "Yandex";
@@ -51,6 +52,9 @@ export function getDefaultProviderBadgeStyle(
     return kind === "teams-chat"
       ? { textColor: "#a5b4fc", bgColor: "#1e1b4b", borderColor: "#3730a3" }
       : { textColor: "#7dd3fc", bgColor: "#082f49", borderColor: "#075985" };
+  }
+  if (provider === "outlook-local") {
+    return { textColor: "#7dd3fc", bgColor: "#082f49", borderColor: "#0369a1" };
   }
   if (provider === "google") {
     return { textColor: "#fda4af", bgColor: "#4c0519", borderColor: "#9f1239" };

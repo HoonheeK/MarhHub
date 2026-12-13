@@ -31,6 +31,7 @@ export interface AppGeneralPreferences {
   uiFontSize: UiFontSizeLevel;
   areaFontSizes: Partial<Record<UiFontScaleArea, UiFontSizeLevel>>;
   emailLanguageFonts: Record<EmailLangKey, string>;
+  disableUpdateCheck?: boolean;
 }
 
 export const UI_FONT_SIZE_OPTIONS: Array<{
@@ -263,6 +264,7 @@ export const DEFAULT_APP_GENERAL_PREFERENCES: AppGeneralPreferences = {
     zh: "yahei",
     latin: "segoe",
   },
+  disableUpdateCheck: false,
 };
 
 export const APP_GENERAL_PREFS_STORAGE_KEY = "marhhub_app_general_prefs_v1";
@@ -393,6 +395,7 @@ export function loadAppGeneralPreferences(): AppGeneralPreferences {
       uiFontSize,
       areaFontSizes,
       emailLanguageFonts,
+      disableUpdateCheck: Boolean(parsed.disableUpdateCheck),
     };
   } catch {
     return DEFAULT_APP_GENERAL_PREFERENCES;

@@ -61,6 +61,7 @@ const SMTP_PROVIDERS = new Set([
   "yandex",
   "daum",
   "custom-mail",
+  "outlook-local",
 ]);
 
 const FONT_SIZE_OPTIONS = [10, 12, 14, 16, 18, 22, 28, 36];

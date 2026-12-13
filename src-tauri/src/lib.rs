@@ -1,6 +1,7 @@
 pub mod chat_db;
 pub mod db;
 pub mod intake;
+pub mod outlook_local;
 pub mod vault;
 
 use chat_db::{ChatHourlyStats, ChatMessageRecord, ChatParticipant, ChatRoomRecord};
@@ -734,6 +735,136 @@ async fn hub_test_naver_connection(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn hub_detect_outlook_local_accounts() -> Result<Vec<outlook_local::OutlookLocalAccount>, String> {
+    tauri::async_runtime::spawn_blocking(outlook_local::detect_accounts)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn hub_test_outlook_local_connection(
+    email: String,
+) -> Result<outlook_local::OutlookLocalTestOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || outlook_local::test_connection(&email))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn hub_sync_outlook_local(
+    app: AppHandle,
+    account_id: String,
+    email: String,
+    limit: Option<usize>,
+) -> Result<MailSyncOutcome, String> {
+    let db = collab_db_path(&app)?;
+    let mut cache_base = resolve_active_data_dir(&app)?;
+    cache_base.push("mail_cache");
+    cache_base.push(sanitize_cache_filename(&account_id));
+
+    let existing_uids = db::list_account_external_ids(&db, &account_id).unwrap_or_default();
+    let email_clone = email.clone();
+    let cache_clone = cache_base.clone();
+    let fetch_limit = limit.unwrap_or(50);
+
+    let batch = tauri::async_runtime::spawn_blocking(move || {
+        outlook_local::fetch_unsynced_messages(&email_clone, fetch_limit, &existing_uids, &cache_clone)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let fetched_count = batch.messages.len();
+    let remaining_count = batch.remaining_unsynced;
+    let mut new_count = 0usize;
+
+    for m in batch.messages {
+        let short_id = if m.entry_id.len() > 28 {
+            &m.entry_id[m.entry_id.len() - 28..]
+        } else {
+            &m.entry_id
+        };
+        let uid_safe = sanitize_cache_filename(short_id);
+        let mut att_metas = Vec::new();
+
+        for (idx, att) in m.attachments.iter().enumerate() {
+            let lower = att.file_name.to_lowercase();
+            let is_zip = lower.ends_with(".zip");
+            let mime = if lower.ends_with(".pdf") {
+                "application/pdf"
+            } else if lower.ends_with(".png") {
+                "image/png"
+            } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                "image/jpeg"
+            } else if is_zip {
+                "application/zip"
+            } else {
+                "application/octet-stream"
+            };
+            att_metas.push(AttachmentMeta {
+                id: format!("outlook-att-{}-{}-{}", account_id, uid_safe, idx),
+                file_name: att.file_name.clone(),
+                mime_type: mime.to_string(),
+                size_bytes: att.size_bytes,
+                is_archive: is_zip,
+                source_local_path: Some(att.local_path.clone()),
+                demo_content: None,
+            });
+        }
+
+        let sender_domain = m
+            .sender_address
+            .split_once('@')
+            .map(|(_, d)| d.to_string())
+            .unwrap_or_else(|| "Outlook".to_string());
+
+        let snippet: String = m
+            .body_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(180)
+            .collect();
+
+        let msg = UnifiedMessageRecord {
+            id: format!("mail-{}-{}", account_id, uid_safe),
+            provider: "outlook-local".to_string(),
+            account_id: account_id.clone(),
+            external_id: m.entry_id,
+            kind: "email".to_string(),
+            sender_name: m.sender_name,
+            sender_address: m.sender_address,
+            sender_org: sender_domain,
+            subject: m.subject,
+            snippet,
+            body_text: m.body_text,
+            body_html: m.body_html,
+            received_at: m.received_at,
+            is_unread: m.is_unread,
+            is_starred: false,
+            tags: Vec::new(),
+            deep_link_url: String::new(),
+            attachments: att_metas,
+            intake_count: 0,
+            triage_folder: "inbox".to_string(),
+            has_list_unsubscribe: false,
+            is_auto_submitted: false,
+            to_recipients: m.to_recipients,
+            cc_recipients: m.cc_recipients,
+        };
+        if db::insert_message(&db, &msg)? {
+            new_count += 1;
+        }
+    }
+
+    Ok(MailSyncOutcome {
+        fetched_count,
+        new_count,
+        remaining_count,
+    })
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MailSyncOutcome {
@@ -1383,31 +1514,61 @@ async fn hub_send_smtp_mail(
     body_html: Option<String>,
     draft_id: Option<String>,
 ) -> Result<(), String> {
-    let vpath = vault_file_path(&app)?;
-    let raw_secret = vault::get_secret(&vpath, &account_id).ok_or_else(|| {
-        "No stored credential found in encrypted vault for this sender account.".to_string()
-    })?;
-    let cfg = parse_naver_vault_config(&from_email, &raw_secret);
-    let cfg_for_draft_cleanup = cfg.clone();
-    let from_clone = from_email.clone();
-    let to_clone = to.clone();
-    let cc_clone = cc.clone();
-    let subject_clone = subject.clone();
-    let body_clone = body_text.clone();
-    let html_clone = body_html.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        naver_mail_caldav::send_smtp_ssl_mail(
-            &cfg,
-            &from_clone,
-            &to_clone,
-            &cc_clone,
-            &subject_clone,
-            &body_clone,
-            html_clone.as_deref(),
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let account_provider = collab_db_path(&app)
+        .ok()
+        .and_then(|db| db::list_connected_accounts(&db).ok())
+        .and_then(|accs| accs.into_iter().find(|a| a.id == account_id))
+        .map(|a| a.provider)
+        .unwrap_or_else(|| "custom-mail".to_string());
+
+    let mut cfg_for_draft_cleanup: Option<naver_mail_caldav::NaverServerConfig> = None;
+
+    if account_provider == "outlook-local" {
+        let from_clone = from_email.clone();
+        let to_clone = to.clone();
+        let cc_clone = cc.clone();
+        let subject_clone = subject.clone();
+        let body_clone = body_text.clone();
+        let html_clone = body_html.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            outlook_local::send_mail(
+                &from_clone,
+                &to_clone,
+                &cc_clone,
+                &subject_clone,
+                &body_clone,
+                html_clone.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    } else {
+        let vpath = vault_file_path(&app)?;
+        let raw_secret = vault::get_secret(&vpath, &account_id).ok_or_else(|| {
+            "No stored credential found in encrypted vault for this sender account.".to_string()
+        })?;
+        let cfg = parse_naver_vault_config(&from_email, &raw_secret);
+        cfg_for_draft_cleanup = Some(cfg.clone());
+        let from_clone = from_email.clone();
+        let to_clone = to.clone();
+        let cc_clone = cc.clone();
+        let subject_clone = subject.clone();
+        let body_clone = body_text.clone();
+        let html_clone = body_html.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            naver_mail_caldav::send_smtp_ssl_mail(
+                &cfg,
+                &from_clone,
+                &to_clone,
+                &cc_clone,
+                &subject_clone,
+                &body_clone,
+                html_clone.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
 
     // Automatically store a copy in the local "sent" folder
     if let Ok(db) = collab_db_path(&app) {
@@ -1416,11 +1577,7 @@ async fn hub_send_smtp_mail(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let provider = db::list_connected_accounts(&db)
-            .ok()
-            .and_then(|accs| accs.into_iter().find(|a| a.id == account_id))
-            .map(|a| a.provider)
-            .unwrap_or_else(|| "custom-mail".to_string());
+        let provider = account_provider;
         let to_summary = to.join(", ");
         let snippet: String = body_text
             .split_whitespace()
@@ -1464,9 +1621,11 @@ async fn hub_send_smtp_mail(
         // Remove the draft from Draft folder (local + remote IMAP Drafts) once sent successfully
         if let Some(did) = draft_id.filter(|s| !s.trim().is_empty()) {
             let _ = db::permanently_delete_messages(&db, &[did.clone()]);
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = naver_mail_caldav::imap_delete_draft_message(&cfg_for_draft_cleanup, &did);
-            });
+            if let Some(cfg_cleanup) = cfg_for_draft_cleanup {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = naver_mail_caldav::imap_delete_draft_message(&cfg_cleanup, &did);
+                });
+            }
         }
     }
 
@@ -3157,6 +3316,8 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("marhimg", |_ctx, request, responder| {
             let query = request.uri().query().unwrap_or("").to_string();
             let Some(target_url) = extract_proxy_target_url(&query) else {
@@ -3471,6 +3632,9 @@ pub fn run() {
             hub_get_account_secret,
             hub_test_naver_connection,
             hub_sync_naver_imap,
+            hub_detect_outlook_local_accounts,
+            hub_test_outlook_local_connection,
+            hub_sync_outlook_local,
             hub_reveal_in_mhzipy_or_explorer,
             hub_open_attachment,
             hub_download_attachment,

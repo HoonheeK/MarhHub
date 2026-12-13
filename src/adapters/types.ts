@@ -23,6 +23,8 @@ import type {
   MarhNoteProjectSummary,
   NaverConnectionTestResult,
   NaverServerConfig,
+  OutlookLocalAccount,
+  OutlookLocalTestResult,
   ProjectSpace,
   SaveDraftRequest,
   SaveStorageLocationRequest,
@@ -101,6 +103,13 @@ export interface IPlatformAdapter {
     email: string,
     limit?: number,
     provider?: string
+  ): Promise<MailSyncOutcome>;
+  detectOutlookLocalAccounts(): Promise<OutlookLocalAccount[]>;
+  testOutlookLocalConnection(email: string): Promise<OutlookLocalTestResult>;
+  syncOutlookLocal(
+    accountId: string,
+    email: string,
+    limit?: number
   ): Promise<MailSyncOutcome>;
 
   // People & Contacts (Business Card Directory & Email Extraction)

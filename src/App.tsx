@@ -41,7 +41,13 @@ import {
   AboutDialog,
   LicenseDialog,
   OpenSourceDialog,
+  UpdateNoticeModals,
 } from "./ui/BrandMenuDialogs";
+import {
+  checkForUpdates,
+  type UpdateAlertPayload,
+  type UpdateConfirmPayload,
+} from "./core/updater";
 import { CopyableErrorBox } from "./ui/CopyableErrorBox";
 import { StandaloneMailRulesWindow } from "./ui/StandaloneMailRulesWindow";
 import { StandaloneTriageLabWindow } from "./ui/StandaloneTriageLabWindow";
@@ -52,6 +58,7 @@ import {
   applyUiFontFamilyToDocument,
   getAreaFontStyle,
   loadAppGeneralPreferences,
+  saveAppGeneralPreferences,
   type AppGeneralPreferences,
   type AppMenuId,
 } from "./core/generalPreferences";
@@ -196,10 +203,31 @@ export const App: React.FC = () => {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [openSourceOpen, setOpenSourceOpen] = useState(false);
   const [licenseOpen, setLicenseOpen] = useState(false);
+  const [startupUpdateAlert, setStartupUpdateAlert] =
+    useState<UpdateAlertPayload | null>(null);
+  const [startupUpdateConfirm, setStartupUpdateConfirm] =
+    useState<UpdateConfirmPayload | null>(null);
+  const startupUpdateCheckedRef = useRef(false);
   const brandMenuRef = useRef<HTMLDivElement>(null);
   const syncMenuRef = useRef<HTMLDivElement>(null);
   const brandDragStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const headerDragStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+
+  // Startup auto-update check (modeled after MHZipy, delayed so initial UI is never blocked)
+  useEffect(() => {
+    if (!isMainWindow || !isDesktop || startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+    const latestPrefs = loadAppGeneralPreferences();
+    if (latestPrefs.disableUpdateCheck) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates(
+        false,
+        (title, message) => setStartupUpdateAlert({ title, message }),
+        (payload) => setStartupUpdateConfirm(payload)
+      );
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [isMainWindow, isDesktop]);
 
   useEffect(() => {
     if (isComposeWindow || isViewerWindow) {
@@ -1313,7 +1341,25 @@ export const App: React.FC = () => {
       />
       <AccountSettingsModal />
       <ProjectSettingsModal />
-      <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <AboutDialog
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        disableUpdateCheck={Boolean(generalPrefs.disableUpdateCheck)}
+        onToggleUpdateCheck={(disabled) => {
+          const next: AppGeneralPreferences = {
+            ...generalPrefs,
+            disableUpdateCheck: disabled,
+          };
+          setGeneralPrefs(next);
+          saveAppGeneralPreferences(next);
+        }}
+      />
+      <UpdateNoticeModals
+        alertMessage={startupUpdateAlert}
+        onCloseAlert={() => setStartupUpdateAlert(null)}
+        confirmAction={startupUpdateConfirm}
+        onCloseConfirm={() => setStartupUpdateConfirm(null)}
+      />
       <OpenSourceDialog open={openSourceOpen} onClose={() => setOpenSourceOpen(false)} />
       <LicenseDialog open={licenseOpen} onClose={() => setLicenseOpen(false)} />
 

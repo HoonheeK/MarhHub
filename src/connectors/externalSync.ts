@@ -10,6 +10,11 @@ export async function syncConnectedAccount(
   adapter: IPlatformAdapter,
   account: ConnectedAccount
 ): Promise<MailSyncOutcome> {
+  // Local Windows Classic Outlook COM Bridge (No Entra ID OAuth needed)
+  if (account.provider === "outlook-local") {
+    return await adapter.syncOutlookLocal(account.id, account.email, 50);
+  }
+
   // All POP3S / IMAPS SSL providers (Naver, Yandex, Daum, Custom Mail)
   if (
     account.provider === "naver-personal" ||

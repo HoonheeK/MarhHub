@@ -25,6 +25,8 @@ import type {
   MarhNoteProjectSummary,
   NaverConnectionTestResult,
   NaverServerConfig,
+  OutlookLocalAccount,
+  OutlookLocalTestResult,
   ProjectSpace,
   SaveDraftRequest,
   SaveStorageLocationRequest,
@@ -774,6 +776,24 @@ export class WebPlatformAdapter implements IPlatformAdapter {
   async syncNaverPersonalImap(): Promise<MailSyncOutcome> {
     throw new Error(
       "In Web Browser mode, Naver Personal IMAP requires the Phase 2 Relay Server (`crates/naver-mail-caldav`)."
+    );
+  }
+
+  async detectOutlookLocalAccounts(): Promise<OutlookLocalAccount[]> {
+    throw new Error(
+      "Classic Outlook Local (COM) integration is only available in the Windows Desktop app."
+    );
+  }
+
+  async testOutlookLocalConnection(): Promise<OutlookLocalTestResult> {
+    throw new Error(
+      "Classic Outlook Local (COM) integration is only available in the Windows Desktop app."
+    );
+  }
+
+  async syncOutlookLocal(): Promise<MailSyncOutcome> {
+    throw new Error(
+      "Classic Outlook Local (COM) integration is only available in the Windows Desktop app."
     );
   }
 

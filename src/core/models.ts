@@ -1,11 +1,27 @@
 export type ProviderType =
   | "ms-graph"
+  | "outlook-local"
   | "google"
   | "naver-works"
   | "naver-personal"
   | "yandex"
   | "daum"
   | "custom-mail";
+
+export interface OutlookLocalAccount {
+  displayName: string;
+  smtpAddress: string;
+  accountType: string;
+  storeName: string;
+}
+
+export interface OutlookLocalTestResult {
+  ok: boolean;
+  displayName: string;
+  smtpAddress: string;
+  inboxCount: number;
+  message: string;
+}
 
 export type ChannelKind = "email" | "teams-chat" | "works-msg";
 

@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.2.0",
+    "date": "2026-12-13",
+    "notes": {
+      "ko": [
+        "Exchange Online 대응"
+      ],
+      "en": [
+        "Exchange Online response"
+      ],
+      "ja": [
+        "Exchange Online 対応"
+      ]
+    }
+  },
+  {
     "version": "0.1.0",
     "date": "2026-12-12",
     "notes": {

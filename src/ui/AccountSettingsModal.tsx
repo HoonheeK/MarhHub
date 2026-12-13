@@ -32,6 +32,7 @@ import type {
   ConnectedAccount,
   NaverConnectionTestResult,
   NaverServerConfig,
+  OutlookLocalAccount,
   ProviderType,
 } from "../core/models";
 
@@ -120,6 +121,19 @@ const PROVIDER_PRESETS: Record<ProviderType, MailServerPreset> = {
     loginPlaceholder: "user@yourdomain.com",
     appPasswordHint: "Mail Password / App Password",
   },
+  "outlook-local": {
+    label: "Outlook Local (Windows Classic COM — No OAuth)",
+    isPopImap: false,
+    pop3Host: "",
+    pop3Port: 995,
+    imapHost: "",
+    imapPort: 993,
+    smtpHost: "",
+    smtpPort: 587,
+    loginLabel: "Exchange / Outlook Email",
+    loginPlaceholder: "you@company.com",
+    appPasswordHint: "Not required (uses signed-in Classic Outlook)",
+  },
   "ms-graph": {
     label: "Microsoft 365 (Outlook / Teams OAuth)",
     isPopImap: false,
@@ -201,7 +215,10 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<NaverConnectionTestResult | null>(null);
   const [testError, setTestError] = useState<AppErrorRecord | null>(null);
+  const [detectingOutlook, setDetectingOutlook] = useState(false);
+  const [detectedOutlookAccounts, setDetectedOutlookAccounts] = useState<OutlookLocalAccount[]>([]);
 
+  const isOutlookLocal = accProvider === "outlook-local";
   const preset = PROVIDER_PRESETS[accProvider];
   const editingAccount = editingAccountId
     ? accounts.find((a) => a.id === editingAccountId) || null
@@ -274,6 +291,71 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
     }
     setTestResult(null);
     setTestError(null);
+    setDetectedOutlookAccounts([]);
+  };
+
+  const handleDetectOutlookAccounts = async () => {
+    setDetectingOutlook(true);
+    setTestError(null);
+    clearError();
+    try {
+      const found = await adapter.detectOutlookLocalAccounts();
+      setDetectedOutlookAccounts(found);
+      if (found.length === 0) {
+        showToast("No signed-in accounts found in Classic Outlook.");
+      } else {
+        if (!loginInput.trim() && found[0].smtpAddress) {
+          setLoginInput(found[0].smtpAddress);
+          if (!accName.trim()) {
+            setAccName(found[0].displayName || "Outlook");
+          }
+        }
+        showToast(`Detected ${found.length} Classic Outlook account(s).`);
+      }
+    } catch (err: unknown) {
+      setTestError({
+        title: "Classic Outlook Detection Failed",
+        detail: formatErrorDetail(err),
+        context: "Local COM: Outlook.Application",
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      setDetectingOutlook(false);
+    }
+  };
+
+  const handleTestOutlookLocal = async () => {
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
+    clearError();
+    try {
+      const res = await adapter.testOutlookLocalConnection(loginInput.trim());
+      if (!loginInput.trim() && res.smtpAddress) {
+        setLoginInput(res.smtpAddress);
+      }
+      if (!accName.trim() && res.displayName) {
+        setAccName(res.displayName);
+      }
+      setTestResult({
+        ok: res.ok,
+        protocolUsed: "Outlook Local COM",
+        normalizedId: res.smtpAddress || loginInput.trim(),
+        messageCount: res.inboxCount,
+        totalBytes: 0,
+        smtpOk: res.ok,
+        detail: res.message,
+      });
+    } catch (err: unknown) {
+      setTestError({
+        title: "Classic Outlook COM Connection Test Failed",
+        detail: formatErrorDetail(err),
+        context: `Email: ${loginInput.trim() || "(Default Profile)"}`,
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      setTesting(false);
+    }
   };
 
   const buildMailConfig = (): NaverServerConfig => ({
@@ -335,7 +417,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
       showToast(`Please enter your ${preset.loginLabel}.`);
       return;
     }
-    if (!accSecret.trim()) {
+    if (!isOutlookLocal && !accSecret.trim()) {
       showToast("Please enter an Application Password or OAuth Token.");
       return;
     }
@@ -350,7 +432,9 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 16) || "user";
 
-    const vaultPayload = preset.isPopImap
+    const vaultPayload = isOutlookLocal
+      ? JSON.stringify({ mode: "outlook-local", email: normalizedEmail })
+      : preset.isPopImap
       ? JSON.stringify(buildMailConfig())
       : accSecret.trim();
 
@@ -397,6 +481,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
     setShowSecret(false);
     setTestResult(null);
     setTestError(null);
+    setDetectedOutlookAccounts([]);
   };
 
   useEffect(() => {
@@ -590,6 +675,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
                   onChange={(e) => handleProviderChange(e.target.value as ProviderType)}
                   className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100"
                 >
+                  <option value="outlook-local">Outlook Local (Classic Desktop COM — No OAuth)</option>
                   <option value="google">Google Gmail (POP3 / IMAP SSL)</option>
                   <option value="naver-personal">Naver (POP3 / IMAP SSL)</option>
                   <option value="yandex">Yandex Mail (POP3 / IMAP SSL)</option>
@@ -624,6 +710,16 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
                 />
               </div>
 
+              {isOutlookLocal ? (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Authentication
+                  </label>
+                  <div className="rounded-md bg-sky-950/35 border border-sky-500/30 px-3 py-2 text-[11px] text-sky-200">
+                    Uses local Windows Classic Outlook session (no password or OAuth needed).
+                  </div>
+                </div>
+              ) : (
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs text-slate-400">
@@ -657,6 +753,7 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
                   </button>
                 </div>
               </div>
+              )}
             </div>
 
             {/* Display Label Badge Appearance (Text, Background & Border Colors for Mail List) */}
@@ -771,6 +868,79 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
                 </label>
               </div>
             </div>
+
+            {/* Windows Classic Outlook Local COM Bridge Panel */}
+            {isOutlookLocal && (
+              <div className="rounded-lg bg-slate-900/90 border border-sky-500/30 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-sky-300">
+                    Windows Classic Outlook Local Bridge (Exchange Online / M365)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={detectingOutlook || busy}
+                    onClick={handleDetectOutlookAccounts}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 px-2.5 py-1 text-[11px] font-semibold text-sky-200 transition cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${detectingOutlook ? "animate-spin" : ""}`} />
+                    {detectingOutlook ? "Detecting..." : "Detect Outlook Accounts"}
+                  </button>
+                </div>
+
+                {detectedOutlookAccounts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] text-slate-400">
+                      Click a detected Classic Outlook account to auto-fill:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detectedOutlookAccounts.map((oa, idx) => (
+                        <button
+                          key={`${oa.smtpAddress}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            setLoginInput(oa.smtpAddress || oa.displayName);
+                            if (!accName.trim()) {
+                              setAccName(oa.displayName || "Outlook");
+                            }
+                          }}
+                          className="rounded-md bg-slate-950 hover:bg-sky-950/60 border border-slate-700 hover:border-sky-500/50 px-2.5 py-1.5 text-left text-[11px] text-slate-200 transition cursor-pointer"
+                        >
+                          <div className="font-semibold text-sky-200">
+                            {oa.smtpAddress || oa.displayName}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {oa.accountType} · {oa.storeName || oa.displayName}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-400 leading-relaxed">
+                  • Connects directly to your signed-in <strong>Classic Outlook (Desktop)</strong> via Windows COM — works even when IT blocks Entra ID / Graph OAuth app approval.
+                  <br />• Supports reading Inbox emails, saving attachments to MarhHub cache, and sending emails via Outlook.
+                  <br />• Note: Requires Classic Outlook (not the web-based &quot;New Outlook&quot;) running under the same Windows user privilege level as MarhHub.
+                </div>
+
+                {testResult && (
+                  <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/40 p-3 text-xs text-emerald-200 space-y-1">
+                    <div className="font-semibold flex items-center gap-1.5 text-emerald-300">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Connection Verified — {testResult.protocolUsed} ({testResult.normalizedId})
+                    </div>
+                    <div className="text-slate-200">{testResult.detail}</div>
+                  </div>
+                )}
+
+                {testError && (
+                  <CopyableErrorBox
+                    error={testError}
+                    onDismiss={() => setTestError(null)}
+                  />
+                )}
+              </div>
+            )}
 
             {/* Universal POP3 / IMAP SSL Server Settings (Gmail, Naver, Yandex, Daum, Custom) */}
             {preset.isPopImap && (
@@ -910,6 +1080,18 @@ export const AccountSettingsPanel: React.FC<AccountSettingsPanelProps> = ({
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {isOutlookLocal && (
+                <button
+                  type="button"
+                  disabled={testing || busy}
+                  onClick={handleTestOutlookLocal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 transition cursor-pointer"
+                >
+                  <PlugZap className="w-3.5 h-3.5 text-sky-400" />
+                  {testing ? "Testing COM..." : "Test Outlook COM"}
+                </button>
+              )}
+
               {preset.isPopImap && (
                 <button
                   type="button"
