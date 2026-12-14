@@ -24,6 +24,7 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
@@ -131,6 +132,12 @@ const BUCKET_META: Record<
     dot: "bg-slate-400",
     activeCls: "bg-slate-600 border-slate-500 text-white",
     badgeCls: "bg-slate-800 border-slate-700 text-slate-300",
+  },
+  spam: {
+    label: "Spam",
+    dot: "bg-orange-400",
+    activeCls: "bg-orange-500/25 border-orange-400/70 text-orange-200",
+    badgeCls: "bg-orange-500/15 border-orange-500/40 text-orange-300",
   },
 };
 
@@ -241,6 +248,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
 
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [aiStatusMsg, setAiStatusMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastTrainSummary, setLastTrainSummary] = useState<string | null>(null);
 
@@ -248,6 +256,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
   const [finalChoices, setFinalChoices] = useState<Record<string, SmartTriageBucket>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [rowFilter, setRowFilter] = useState<RowFilterMode>("all");
+  const [bucketFilter, setBucketFilter] = useState<SmartTriageBucket | null>(null);
   const [dateSortDir, setDateSortDir] = useState<"desc" | "asc">("desc");
   const [alsoSaveSenderOverride, setAlsoSaveSenderOverride] = useState(false);
   const [resetOverridesToo, setResetOverridesToo] = useState(false);
@@ -262,11 +271,13 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
     reply: new Set(),
     updates: new Set(),
     promo: new Set(),
+    spam: new Set(),
   });
   const [manualKwDraft, setManualKwDraft] = useState<Record<SmartTriageBucket, string>>({
     reply: "",
     updates: "",
     promo: "",
+    spam: "",
   });
   const [moveTargetFolderId, setMoveTargetFolderId] = useState<string>("archive");
   const [actionBusy, setActionBusy] = useState(false);
@@ -494,7 +505,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
     return { compared, agreed, mismatches, agreementPct, updatedInBatch, pendingInBatch };
   }, [batchMessages, aiPredictions, localPredictions, reviewedMap]);
 
-  const visibleRows = useMemo(() => {
+  const rowFilteredBatch = useMemo(() => {
     let list = batchMessages;
     if (rowFilter === "pending") {
       list = batchMessages.filter((m) => !reviewedMap[m.id]);
@@ -507,18 +518,33 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
     } else if (rowFilter === "updated") {
       list = batchMessages.filter((m) => Boolean(reviewedMap[m.id]?.changed));
     }
+    return list;
+  }, [batchMessages, rowFilter, aiPredictions, localPredictions, reviewedMap]);
+
+  const visibleRows = useMemo(() => {
+    let list = rowFilteredBatch;
+    if (bucketFilter) {
+      list = list.filter((m) => {
+        const effective =
+          finalChoices[m.id] ||
+          aiPredictions.get(m.id)?.bucket ||
+          localPredictions.get(m.id)?.bucket;
+        return effective === bucketFilter;
+      });
+    }
     return [...list].sort((a, b) => {
       const ta = new Date(a.receivedAt || 0).getTime() || 0;
       const tb = new Date(b.receivedAt || 0).getTime() || 0;
       return dateSortDir === "desc" ? tb - ta : ta - tb;
     });
-  }, [batchMessages, rowFilter, aiPredictions, localPredictions, reviewedMap, dateSortDir]);
+  }, [rowFilteredBatch, bucketFilter, finalChoices, aiPredictions, localPredictions, dateSortDir]);
 
   const topFeaturesByBucket = useMemo(() => {
     return {
       reply: getTopLearnedFeatures(model, "reply", 14),
       updates: getTopLearnedFeatures(model, "updates", 14),
       promo: getTopLearnedFeatures(model, "promo", 14),
+      spam: getTopLearnedFeatures(model, "spam", 14),
     };
   }, [model]);
 
@@ -627,12 +653,18 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
         return;
       }
 
-      if (e.key === "1" || e.key === "2" || e.key === "3") {
+      if (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4") {
         const targetId = focusedRowId || visibleRows[0]?.id;
         if (!targetId) return;
         e.preventDefault();
         const bucket: SmartTriageBucket =
-          e.key === "1" ? "reply" : e.key === "2" ? "updates" : "promo";
+          e.key === "1"
+            ? "reply"
+            : e.key === "2"
+              ? "updates"
+              : e.key === "3"
+                ? "promo"
+                : "spam";
         keyActionRef.current.setChoice(targetId, bucket);
         return;
       }
@@ -706,6 +738,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
     setFinalChoices({});
     setSelectedIds(new Set());
     setRowFilter("all");
+    setBucketFilter(null);
     setLastTrainSummary(null);
     setErrorMsg(null);
     if (samplingMode === "paged") {
@@ -730,6 +763,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
     setErrorMsg(null);
     setLastTrainSummary(null);
     setRunning(true);
+    setAiStatusMsg("");
     setProgress({ done: 0, total: targetBatch.length });
 
     const controller = new AbortController();
@@ -747,6 +781,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
         signal: controller.signal,
         chunkSize: 20,
         onProgress: (done, total) => setProgress({ done, total }),
+        onStatus: (status) => setAiStatusMsg(status),
         onChunkResult: (chunkPreds) => {
           setAiPredictions((prev) => {
             const next = new Map(prev);
@@ -970,6 +1005,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
         reply: new Set(suggested.reply),
         updates: new Set(suggested.updates),
         promo: new Set(suggested.promo),
+        spam: new Set(suggested.spam || []),
       });
     } catch (err) {
       setAiKwError(err instanceof Error ? err.message : String(err));
@@ -984,8 +1020,13 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
       reply: Array.from(aiKwSelected.reply),
       updates: Array.from(aiKwSelected.updates),
       promo: Array.from(aiKwSelected.promo),
+      spam: Array.from(aiKwSelected.spam),
     };
-    const total = (additions.reply?.length || 0) + (additions.updates?.length || 0) + (additions.promo?.length || 0);
+    const total =
+      (additions.reply?.length || 0) +
+      (additions.updates?.length || 0) +
+      (additions.promo?.length || 0) +
+      (additions.spam?.length || 0);
     if (total === 0) return;
     const nextKw = addSmartTriageCustomKeywords(additions, customKeywords);
     onModelUpdated(model, overrides, reviewedMap, nextKw);
@@ -1105,13 +1146,39 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
   };
 
   const handleSelectByBucket = (targetBucket: SmartTriageBucket) => {
+    const sourceRows = bucketFilter && bucketFilter !== targetBucket ? rowFilteredBatch : visibleRows;
     const next = new Set<string>();
-    for (const m of visibleRows) {
-      const effective = aiPredictions.get(m.id)?.bucket || localPredictions.get(m.id)?.bucket;
+    for (const m of sourceRows) {
+      const effective =
+        finalChoices[m.id] ||
+        aiPredictions.get(m.id)?.bucket ||
+        localPredictions.get(m.id)?.bucket;
       if (effective === targetBucket) {
         next.add(m.id);
       }
     }
+    if (bucketFilter && bucketFilter !== targetBucket) {
+      setBucketFilter(null);
+    }
+    setSelectedIds(next);
+  };
+
+  const handleSelectAndFilterByBucket = (targetBucket: SmartTriageBucket) => {
+    if (bucketFilter === targetBucket) {
+      setBucketFilter(null);
+      return;
+    }
+    const next = new Set<string>();
+    for (const m of rowFilteredBatch) {
+      const effective =
+        finalChoices[m.id] ||
+        aiPredictions.get(m.id)?.bucket ||
+        localPredictions.get(m.id)?.bucket;
+      if (effective === targetBucket) {
+        next.add(m.id);
+      }
+    }
+    setBucketFilter(targetBucket);
     setSelectedIds(next);
   };
 
@@ -1187,31 +1254,40 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
           standalone ? "" : "rounded-t-xl"
         } ${!standalone && isMaximized ? "cursor-default" : "cursor-move"}`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden flex-nowrap">
           <Brain className="w-4 h-4 text-cyan-400 shrink-0" />
-          <span className="text-sm font-semibold truncate">
+          <span
+            className="text-sm font-semibold truncate min-w-0 shrink"
+            title="Smart Triage Calibration Lab"
+          >
             Smart Triage Calibration Lab
           </span>
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+          <span
+            className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 whitespace-nowrap truncate min-w-0 shrink"
+            title={`${folderLabel}: ${coverage.total.toLocaleString()}`}
+          >
             {folderLabel}: {coverage.total.toLocaleString()}
           </span>
           <span
-            className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300"
-            title={`${coverage.reviewed} reviewed, ${coverage.remaining} remaining (${coverage.unreviewedSenders} unreviewed unique senders)`}
+            className="hidden md:inline-block text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 whitespace-nowrap truncate min-w-0 shrink"
+            title={`Reviewed: ${coverage.reviewed.toLocaleString()} / ${coverage.total.toLocaleString()} (${coverage.remaining} remaining, ${coverage.unreviewedSenders} unreviewed unique senders)`}
           >
             Reviewed: {coverage.reviewed.toLocaleString()} / {coverage.total.toLocaleString()}
           </span>
           {coverage.updated > 0 && (
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+            <span
+              className="hidden lg:inline-block text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 whitespace-nowrap truncate min-w-0 shrink"
+              title={`Updated: ${coverage.updated.toLocaleString()}`}
+            >
               Updated: {coverage.updated.toLocaleString()}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
           <button
             type="button"
             onClick={() => setActiveTab("compare")}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
               activeTab === "compare"
                 ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/50"
                 : "text-slate-400 hover:text-slate-200 hover:bg-slate-800"
@@ -1222,7 +1298,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
           <button
             type="button"
             onClick={() => setActiveTab("model")}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
               activeTab === "model"
                 ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/50"
                 : "text-slate-400 hover:text-slate-200 hover:bg-slate-800"
@@ -1352,6 +1428,27 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                       placeholder={AI_PROVIDER_DEFAULTS[aiConfig.provider].defaultModel}
                       className="w-full px-2.5 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-cyan-500"
                     />
+                    {AI_PROVIDER_DEFAULTS[aiConfig.provider].recommendedModels && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {AI_PROVIDER_DEFAULTS[aiConfig.provider].recommendedModels!.map((m) => {
+                          const isCur = aiConfig.model.trim() === m;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => updateConfig({ model: m })}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] transition-colors cursor-pointer ${
+                                isCur
+                                  ? "bg-cyan-500/20 border-cyan-400/70 text-cyan-200 font-semibold"
+                                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">API Key</label>
@@ -1387,6 +1484,40 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                       />
                     </div>
                   )}
+                  <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800/60">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Batch Interval (Anti-Spike Pacing)
+                      </label>
+                      <select
+                        value={aiConfig.batchDelayMs}
+                        onChange={(e) => updateConfig({ batchDelayMs: Number(e.target.value) })}
+                        className="w-full px-2.5 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value={0}>No delay (0s — Fastest)</option>
+                        <option value={1000}>1.0s between batches</option>
+                        <option value={1500}>1.5s between batches (Recommended)</option>
+                        <option value={3000}>3.0s between batches (Safe)</option>
+                        <option value={5000}>5.0s between batches (Ultra-Safe)</option>
+                        <option value={8000}>8.0s between batches (Strict Rate Limit)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Auto-Retry on 503 / 429 (+ Gemini Fallback)
+                      </label>
+                      <select
+                        value={aiConfig.maxRetries}
+                        onChange={(e) => updateConfig({ maxRetries: Number(e.target.value) })}
+                        className="w-full px-2.5 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value={0}>Off (0 retries)</option>
+                        <option value={2}>2 retries (2s → 4s + Fallback)</option>
+                        <option value={3}>3 retries (2s → 4s → 8s + Fallback · Recommended)</option>
+                        <option value={5}>5 retries (Extended Backoff + Fallback)</option>
+                      </select>
+                    </div>
+                  </div>
                   <div className="md:col-span-3 text-[11px] text-slate-400">
                     AI is only called when you click Run AI Comparison, sending sender/subject/snippet metadata only. Turn AI Calibration OFF above once trained to run 100% locally (Zero-AI).
                   </div>
@@ -1482,16 +1613,24 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                     <span>Run AI ({batchMessages.length})</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleStopAi}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition-colors"
-                  >
-                    <Square className="w-3 h-3" />
-                    <span>
-                      Stop ({progress ? `${progress.done}/${progress.total}` : "..."})
-                    </span>
-                  </button>
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleStopAi}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition-colors"
+                    >
+                      <Square className="w-3 h-3" />
+                      <span>
+                        Stop ({progress ? `${progress.done}/${progress.total}` : "..."})
+                      </span>
+                    </button>
+                    {aiStatusMsg && (
+                      <span className="inline-flex items-center gap-1.5 text-[11px] text-cyan-300">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>{aiStatusMsg}</span>
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 {pinnedBatchIds && !running && (
@@ -1772,7 +1911,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                           </td>
                           <td className="py-2 px-2 align-top">
                             <div className="inline-flex items-center gap-1">
-                              {(["reply", "updates", "promo"] as SmartTriageBucket[]).map((b) => {
+                              {(["reply", "updates", "promo", "spam"] as SmartTriageBucket[]).map((b) => {
                                 const active = chosen === b;
                                 return (
                                   <button
@@ -1802,6 +1941,17 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                               >
                                 <FolderInput className="w-3.5 h-3.5" />
                               </button>
+                              {currentFolderId !== "spam" && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy || running}
+                                  onClick={() => void handleMoveIdsToFolder([m.id], "spam")}
+                                  title="Mark as Spam (Move to Spam)"
+                                  className="p-1 rounded border border-slate-700 bg-slate-900 hover:bg-orange-600/30 hover:border-orange-500/50 text-slate-400 hover:text-orange-300 disabled:opacity-35 transition-colors cursor-pointer"
+                                >
+                                  <ShieldAlert className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={actionBusy || running}
@@ -1841,31 +1991,70 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={running || visibleRows.length === 0}
+                    disabled={running || rowFilteredBatch.length === 0}
                     onClick={() => handleSelectByBucket("reply")}
-                    className="px-2 py-1 rounded-md text-[11px] border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 disabled:opacity-40 cursor-pointer"
-                    title="Select all Reply emails in this list"
+                    onDoubleClick={() => handleSelectAndFilterByBucket("reply")}
+                    className={`px-2 py-1 rounded-md text-[11px] border transition-colors disabled:opacity-40 cursor-pointer ${
+                      bucketFilter === "reply"
+                        ? "border-rose-400 bg-rose-500/25 text-rose-100 font-semibold ring-1 ring-rose-400/70"
+                        : "border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300"
+                    }`}
+                    title="Click: Select all Reply · Double-click: Filter & Select Reply"
                   >
-                    Select Reply
+                    {bucketFilter === "reply" ? "Reply Only ×" : "Select Reply"}
                   </button>
                   <button
                     type="button"
-                    disabled={running || visibleRows.length === 0}
+                    disabled={running || rowFilteredBatch.length === 0}
                     onClick={() => handleSelectByBucket("updates")}
-                    className="px-2 py-1 rounded-md text-[11px] border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 disabled:opacity-40 cursor-pointer"
-                    title="Select all Info emails in this list"
+                    onDoubleClick={() => handleSelectAndFilterByBucket("updates")}
+                    className={`px-2 py-1 rounded-md text-[11px] border transition-colors disabled:opacity-40 cursor-pointer ${
+                      bucketFilter === "updates"
+                        ? "border-amber-400 bg-amber-500/25 text-amber-100 font-semibold ring-1 ring-amber-400/70"
+                        : "border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300"
+                    }`}
+                    title="Click: Select all Info · Double-click: Filter & Select Info"
                   >
-                    Select Info
+                    {bucketFilter === "updates" ? "Info Only ×" : "Select Info"}
                   </button>
                   <button
                     type="button"
-                    disabled={running || visibleRows.length === 0}
+                    disabled={running || rowFilteredBatch.length === 0}
                     onClick={() => handleSelectByBucket("promo")}
-                    className="px-2 py-1 rounded-md text-[11px] border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 disabled:opacity-40 cursor-pointer"
-                    title="Select all Promo emails in this list"
+                    onDoubleClick={() => handleSelectAndFilterByBucket("promo")}
+                    className={`px-2 py-1 rounded-md text-[11px] border transition-colors disabled:opacity-40 cursor-pointer ${
+                      bucketFilter === "promo"
+                        ? "border-slate-400 bg-slate-600 text-white font-semibold ring-1 ring-slate-400/70"
+                        : "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
+                    }`}
+                    title="Click: Select all Promo · Double-click: Filter & Select Promo"
                   >
-                    Select Promo
+                    {bucketFilter === "promo" ? "Promo Only ×" : "Select Promo"}
                   </button>
+                  <button
+                    type="button"
+                    disabled={running || rowFilteredBatch.length === 0}
+                    onClick={() => handleSelectByBucket("spam")}
+                    onDoubleClick={() => handleSelectAndFilterByBucket("spam")}
+                    className={`px-2 py-1 rounded-md text-[11px] border transition-colors disabled:opacity-40 cursor-pointer ${
+                      bucketFilter === "spam"
+                        ? "border-orange-400 bg-orange-500/25 text-orange-100 font-semibold ring-1 ring-orange-400/70"
+                        : "border-orange-500/40 bg-orange-500/10 hover:bg-orange-500/20 text-orange-300"
+                    }`}
+                    title="Click: Select all Spam · Double-click: Filter & Select Spam"
+                  >
+                    {bucketFilter === "spam" ? "Spam Only ×" : "Select Spam"}
+                  </button>
+                  {bucketFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setBucketFilter(null)}
+                      className="px-2 py-1 rounded-md text-[11px] border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 cursor-pointer"
+                      title="Clear category filter and show all rows"
+                    >
+                      Show All
+                    </button>
+                  )}
 
                   <span className="h-4 w-px bg-slate-800 mx-0.5" />
 
@@ -1918,6 +2107,19 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                     </button>
                   )}
 
+                  {currentFolderId !== "spam" && (
+                    <button
+                      type="button"
+                      disabled={selectedIds.size === 0 || actionBusy || running}
+                      onClick={() => void handleMoveIdsToFolder(Array.from(selectedIds), "spam")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-orange-600 hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors cursor-pointer"
+                      title="Mark selected emails as Spam (Move to Spam / Outlook Junk)"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>Spam ({selectedIds.size})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={selectedIds.size === 0 || actionBusy || running}
@@ -1953,7 +2155,7 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                   <span>Also save exact sender overrides (recommended for Unique Senders)</span>
                 </label>
                 <span className="text-[10px] text-slate-500">
-                  Keys: ↑/↓ Move · Space Select · Shift+↑/↓ Range · 1/2/3 Reply/Info/Promo · DblClick Open · Del Trash
+                  Keys: ↑/↓ Move · Space Select · Shift+↑/↓ Range · 1/2/3/4 Reply/Info/Promo/Spam · DblClick Open · Del Trash
                 </span>
               </div>
             </div>
@@ -2042,8 +2244,8 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {(["reply", "updates", "promo"] as SmartTriageBucket[]).map((b) => {
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(["reply", "updates", "promo", "spam"] as SmartTriageBucket[]).map((b) => {
                   const items = topFeaturesByBucket[b].filter((f) =>
                     learnedFilterKind === "all" ? true : f.changeKind === learnedFilterKind
                   );
@@ -2243,13 +2445,13 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
                         <Check className="w-3 h-3" />
                         <span>
                           Add Selected (
-                          {aiKwSelected.reply.size + aiKwSelected.updates.size + aiKwSelected.promo.size})
+                          {aiKwSelected.reply.size + aiKwSelected.updates.size + aiKwSelected.promo.size + aiKwSelected.spam.size})
                         </span>
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                    {(["reply", "updates", "promo"] as SmartTriageBucket[]).map((b) => (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
+                    {(["reply", "updates", "promo", "spam"] as SmartTriageBucket[]).map((b) => (
                       <div key={b} className="p-2 rounded bg-slate-950/70 border border-slate-800 space-y-1.5">
                         <div className="text-[11px] font-semibold flex items-center gap-1.5">
                           <span className={`w-2 h-2 rounded-full ${BUCKET_META[b].dot}`} />
@@ -2288,8 +2490,8 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
               )}
 
               {/* Active Custom Keywords + Manual Add per Bucket */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {(["reply", "updates", "promo"] as SmartTriageBucket[]).map((b) => {
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(["reply", "updates", "promo", "spam"] as SmartTriageBucket[]).map((b) => {
                   const list = customKeywords?.[b] || [];
                   return (
                     <div key={b} className="p-2.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2">
@@ -2374,8 +2576,8 @@ export const SmartTriageCalibrationModal: React.FC<SmartTriageCalibrationModalPr
               </button>
 
               {showDefaultCriteria && (
-                <div className="px-3 pb-3 pt-1 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {(["reply", "updates", "promo"] as SmartTriageBucket[]).map((b) => (
+                <div className="px-3 pb-3 pt-1 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {(["reply", "updates", "promo", "spam"] as SmartTriageBucket[]).map((b) => (
                     <div key={b} className="p-2.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2">
                       <div className="flex items-center gap-1.5 text-xs font-semibold">
                         <span className={`w-2 h-2 rounded-full ${BUCKET_META[b].dot}`} />

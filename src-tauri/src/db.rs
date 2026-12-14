@@ -307,6 +307,13 @@ pub fn init_collab_db(db_path: &Path, default_intake_base: &Path) -> Result<(), 
             deleted_at TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS synced_external_ids (
+            account_id TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            synced_at TEXT NOT NULL,
+            PRIMARY KEY (account_id, external_id)
+        );
+
         CREATE TABLE IF NOT EXISTS file_intake_records (
             id TEXT PRIMARY KEY,
             project_space_id TEXT NOT NULL,
@@ -475,6 +482,41 @@ pub fn init_collab_db(db_path: &Path, default_intake_base: &Path) -> Result<(), 
             ON unified_messages(deleted_at, received_at DESC);
         ",
     );
+
+    // Backfill permanent dedup ledger so POP3/IMAP/Outlook never re-fetch previously downloaded/deleted emails
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO synced_external_ids (account_id, external_id, synced_at)
+         SELECT account_id, external_id, COALESCE(deleted_at, updated_at)
+         FROM unified_messages
+         WHERE TRIM(COALESCE(account_id, '')) != '' AND TRIM(COALESCE(external_id, '')) != ''",
+        [],
+    );
+
+    // Convert any previously synced Outlook Local UTC ('Z') timestamps to system local timezone
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, received_at FROM unified_messages
+         WHERE provider = 'outlook-local' AND received_at LIKE '%Z'",
+    ) {
+        let utc_rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        for (id, raw_ts) in utc_rows {
+            if let Ok(dt_utc) = chrono::DateTime::parse_from_rfc3339(&raw_ts) {
+                let local_str = dt_utc
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%dT%H:%M:%S%:z")
+                    .to_string();
+                let _ = conn.execute(
+                    "UPDATE unified_messages SET received_at = ?1 WHERE id = ?2",
+                    params![local_str, id],
+                );
+            }
+        }
+    }
 
     // Clean up any legacy pre-ammonia messages that still contain raw HTML comments (`<!-- ... -->`)
     let legacy_rows: Vec<(String, String)> = {
@@ -1315,7 +1357,11 @@ pub fn list_account_external_ids(
 ) -> Result<std::collections::HashSet<String>, String> {
     let conn = open_wal_connection(db_path)?;
     let mut stmt = conn
-        .prepare("SELECT external_id FROM unified_messages WHERE account_id = ?1")
+        .prepare(
+            "SELECT external_id FROM unified_messages WHERE account_id = ?1
+             UNION
+             SELECT external_id FROM synced_external_ids WHERE account_id = ?1",
+        )
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![account_id], |r| r.get::<_, String>(0))
@@ -2656,6 +2702,18 @@ pub fn cleanup_mail_storage(db_path: &Path) -> Result<MailStorageCleanupResult, 
         }
     }
 
+    // Preserve UIDLs of soft-deleted messages in synced_external_ids BEFORE purging rows
+    // so read-only POP3/IMAP sync never re-downloads emails the user already deleted!
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO synced_external_ids (account_id, external_id, synced_at)
+         SELECT account_id, external_id, COALESCE(deleted_at, updated_at)
+         FROM unified_messages
+         WHERE deleted_at IS NOT NULL
+           AND TRIM(COALESCE(account_id, '')) != ''
+           AND TRIM(COALESCE(external_id, '')) != ''",
+        [],
+    );
+
     let purged_deleted_rows = conn
         .execute(
             "DELETE FROM unified_messages WHERE deleted_at IS NOT NULL",
@@ -2982,7 +3040,28 @@ pub fn insert_message(db_path: &Path, msg: &UnifiedMessageRecord) -> Result<bool
         ],
     )
     .map_err(|e| e.to_string())?;
+    if !msg.account_id.trim().is_empty() && !msg.external_id.trim().is_empty() {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO synced_external_ids (account_id, external_id, synced_at)
+             VALUES (?1, ?2, ?3)",
+            params![msg.account_id, msg.external_id, now],
+        );
+    }
     Ok(!existed)
+}
+
+pub fn update_message_external_id(
+    db_path: &Path,
+    message_id: &str,
+    external_id: &str,
+) -> Result<(), String> {
+    let conn = open_wal_connection(db_path)?;
+    conn.execute(
+        "UPDATE unified_messages SET external_id = ?1 WHERE id = ?2",
+        params![external_id, message_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn list_intake_records(db_path: &Path, project_id: Option<&str>, query: Option<&str>) -> Result<Vec<FileIntakeRecord>, String> {

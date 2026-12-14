@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.3.0",
+    "date": "2026-12-14",
+    "notes": {
+      "ko": [
+        "Outlook Local 송수신 기능 보완"
+      ],
+      "en": [
+        "Supplementation of Outlook Local sending and receiving functions"
+      ],
+      "ja": [
+        "Outlook Local 送受信機能の補完"
+      ]
+    }
+  },
+  {
     "version": "0.2.0",
     "date": "2026-12-13",
     "notes": {

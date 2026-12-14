@@ -55,6 +55,28 @@ pub struct OutlookLocalSyncBatch {
     pub remaining_unsynced: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlookLocalDraftSaved {
+    pub entry_id: String,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlookMoveItemInput {
+    pub message_id: String,
+    pub account_email: String,
+    pub entry_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlookMoveItemResult {
+    pub message_id: String,
+    pub new_entry_id: String,
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn detect_accounts() -> Result<Vec<OutlookLocalAccount>, String> {
     Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
@@ -84,6 +106,37 @@ pub fn send_mail(
     _body_text: &str,
     _body_html: Option<&str>,
 ) -> Result<(), String> {
+    Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn save_draft(
+    _from_email: &str,
+    _existing_entry_id: Option<&str>,
+    _to: &[String],
+    _cc: &[String],
+    _subject: &str,
+    _body_text: &str,
+    _body_html: Option<&str>,
+) -> Result<OutlookLocalDraftSaved, String> {
+    Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn delete_draft(_entry_id: &str) -> Result<(), String> {
+    Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn move_messages_to_folder(
+    _items: &[OutlookMoveItemInput],
+    _target_folder: &str,
+) -> Result<Vec<OutlookMoveItemResult>, String> {
+    Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_messages_read(_entry_ids: &[String], _is_unread: bool) -> Result<(), String> {
     Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
 }
 
@@ -353,6 +406,17 @@ function Resolve-SenderSmtp($mailItem) {{
 
 $ol = New-Object -ComObject Outlook.Application
 $ns = $ol.GetNamespace("MAPI")
+try {{ $ns.Logon("", "", $false, $false) }} catch {{}}
+$wasHeadless = $false
+try {{ $wasHeadless = ($ol.Explorers.Count -eq 0) }} catch {{ $wasHeadless = $true }}
+try {{
+    $ns.SendAndReceive($false)
+    if ($wasHeadless) {{
+        Start-Sleep -Milliseconds 4000
+    }} else {{
+        Start-Sleep -Milliseconds 1200
+    }}
+}} catch {{}}
 
 $matched = $null
 foreach ($acc in $ns.Accounts) {{
@@ -413,8 +477,16 @@ for ($i = 1; $i -le $maxScan; $i++) {{
     $ccStr = ""
     try {{ $ccStr = [string]$item.CC }} catch {{}}
 
-    $recvIso = (Get-Date).ToUniversalTime().ToString("o")
-    try {{ $recvIso = ([DateTime]$item.ReceivedTime).ToUniversalTime().ToString("o") }} catch {{}}
+    $recvIso = (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+    try {{
+        $dt = [DateTime]$item.ReceivedTime
+        if ($dt.Kind -eq [DateTimeKind]::Utc) {{
+            $dt = $dt.ToLocalTime()
+        }} elseif ($dt.Kind -eq [DateTimeKind]::Unspecified) {{
+            $dt = [DateTime]::SpecifyKind($dt, [DateTimeKind]::Local)
+        }}
+        $recvIso = $dt.ToString("yyyy-MM-ddTHH:mm:sszzz")
+    }} catch {{}}
 
     $unread = $true
     try {{ $unread = [bool]$item.UnRead }} catch {{}}
@@ -523,6 +595,7 @@ pub fn send_mail(
 $req = Get-Content -LiteralPath '{req_path}' -Raw -Encoding UTF8 | ConvertFrom-Json
 $ol = New-Object -ComObject Outlook.Application
 $ns = $ol.GetNamespace("MAPI")
+try {{ $ns.Logon("", "", $false, $false) }} catch {{}}
 $mail = $ol.CreateItem(0)
 
 $fromEmail = [string]$req.fromEmail
@@ -547,7 +620,327 @@ if ($html -and $html.Trim().Length -gt 0) {{
     $mail.Body = [string]$req.bodyText
 }}
 $mail.Send()
+try {{
+    if ($ol.Explorers.Count -eq 0) {{
+        $ns.SendAndReceive($false)
+        Start-Sleep -Milliseconds 2000
+    }}
+}} catch {{}}
 Write-Output "SENT"
+"#,
+        req_path = req_path_escaped
+    );
+
+    let _ = run_powershell_utf8(&script)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn save_draft(
+    from_email: &str,
+    existing_entry_id: Option<&str>,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    body_text: &str,
+    body_html: Option<&str>,
+) -> Result<OutlookLocalDraftSaved, String> {
+    let req_path = temp_json_path("outlook_draft_save");
+    let _guard = TempFileGuard(req_path.clone());
+    let payload = serde_json::json!({
+        "fromEmail": from_email.trim(),
+        "existingEntryId": existing_entry_id.unwrap_or(""),
+        "to": to,
+        "cc": cc,
+        "subject": subject,
+        "bodyText": body_text,
+        "bodyHtml": body_html.unwrap_or(""),
+    });
+    std::fs::write(&req_path, payload.to_string()).map_err(|e| e.to_string())?;
+
+    let req_path_escaped = req_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$req = Get-Content -LiteralPath '{req_path}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+try {{ $ns.Logon("", "", $false, $false) }} catch {{}}
+
+$fromEmail = [string]$req.fromEmail
+$matchedAcc = $null
+if ($fromEmail) {{
+    foreach ($acc in $ns.Accounts) {{
+        if ($acc.SmtpAddress -ieq $fromEmail -or $acc.DisplayName -ieq $fromEmail) {{
+            $matchedAcc = $acc
+            break
+        }}
+    }}
+}}
+
+# 16 = olFolderDrafts (syncs automatically to Exchange Online / Outlook Web Drafts)
+$draftsFolder = $null
+if ($matchedAcc -and $matchedAcc.DeliveryStore) {{
+    try {{ $draftsFolder = $matchedAcc.DeliveryStore.GetDefaultFolder(16) }} catch {{}}
+}}
+if (-not $draftsFolder) {{
+    $draftsFolder = $ns.GetDefaultFolder(16)
+}}
+
+$mail = $null
+$existingId = [string]$req.existingEntryId
+if ($existingId -and -not $existingId.StartsWith("draft-")) {{
+    try {{
+        $found = $ns.GetItemFromID($existingId)
+        if ($found -and ([int]$found.Class -eq 43)) {{
+            $mail = $found
+        }}
+    }} catch {{}}
+}}
+
+if (-not $mail) {{
+    if ($draftsFolder) {{
+        $mail = $draftsFolder.Items.Add(0)
+    }} else {{
+        $mail = $ol.CreateItem(0)
+    }}
+}}
+
+if ($matchedAcc) {{
+    try {{ $mail.SendUsingAccount = $matchedAcc }} catch {{}}
+}}
+
+$mail.To = ($req.to -join "; ")
+$mail.CC = ($req.cc -join "; ")
+$mail.Subject = [string]$req.subject
+$html = [string]$req.bodyHtml
+if ($html -and $html.Trim().Length -gt 0) {{
+    $mail.HTMLBody = $html
+}} else {{
+    $mail.Body = [string]$req.bodyText
+}}
+$mail.Save()
+try {{
+    if ($ol.Explorers.Count -eq 0) {{
+        $ns.SendAndReceive($false)
+        Start-Sleep -Milliseconds 1500
+    }}
+}} catch {{}}
+
+$folderName = if ($draftsFolder -and $draftsFolder.Name) {{ [string]$draftsFolder.Name }} else {{ "Drafts" }}
+$res = [PSCustomObject]@{{
+    entryId = [string]$mail.EntryID
+    folder  = "Outlook $folderName"
+}}
+Write-Output ($res | ConvertTo-Json -Depth 4 -Compress)
+"#,
+        req_path = req_path_escaped
+    );
+
+    let stdout = run_powershell_utf8(&script)?;
+    serde_json::from_str::<OutlookLocalDraftSaved>(&stdout)
+        .map_err(|e| format!("Failed to parse Outlook draft save result: {} (raw: {})", e, stdout))
+}
+
+#[cfg(target_os = "windows")]
+pub fn delete_draft(entry_id: &str) -> Result<(), String> {
+    let trimmed = entry_id.trim();
+    if trimmed.is_empty() || trimmed.starts_with("draft-") {
+        return Ok(());
+    }
+    let req_path = temp_json_path("outlook_draft_del");
+    let _guard = TempFileGuard(req_path.clone());
+    let payload = serde_json::json!({ "entryId": trimmed });
+    std::fs::write(&req_path, payload.to_string()).map_err(|e| e.to_string())?;
+
+    let req_path_escaped = req_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$req = Get-Content -LiteralPath '{req_path}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+try {{
+    $item = $ns.GetItemFromID([string]$req.entryId)
+    if ($item) {{
+        $item.Delete()
+    }}
+}} catch {{}}
+Write-Output "OK"
+"#,
+        req_path = req_path_escaped
+    );
+
+    let _ = run_powershell_utf8(&script)?;
+    Ok(())
+}
+
+/// Moves Outlook items to Junk (spam), Deleted Items (trash), Inbox (inbox), or Archive (archive),
+/// returning any updated EntryIDs so future operations continue tracking the moved items.
+#[cfg(target_os = "windows")]
+pub fn move_messages_to_folder(
+    items: &[OutlookMoveItemInput],
+    target_folder: &str,
+) -> Result<Vec<OutlookMoveItemResult>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let normalized = target_folder.trim().to_lowercase();
+    if !matches!(normalized.as_str(), "spam" | "trash" | "inbox" | "archive") {
+        return Ok(Vec::new());
+    }
+
+    let req_path = temp_json_path("outlook_move");
+    let _guard = TempFileGuard(req_path.clone());
+    let payload = serde_json::json!({
+        "targetFolder": normalized,
+        "items": items,
+    });
+    std::fs::write(&req_path, payload.to_string()).map_err(|e| e.to_string())?;
+
+    let req_path_escaped = req_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$req = Get-Content -LiteralPath '{req_path}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$target = [string]$req.targetFolder
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+try {{ $ns.Logon("", "", $false, $false) }} catch {{}}
+
+function Resolve-TargetFolder($store, [string]$targetName) {{
+    # 23 = olFolderJunk, 3 = olFolderDeletedItems, 6 = olFolderInbox
+    $folderCode = switch ($targetName) {{
+        "spam"  {{ 23 }}
+        "trash" {{ 3 }}
+        "inbox" {{ 6 }}
+        default {{ 0 }}
+    }}
+    if ($folderCode -gt 0) {{
+        if ($store) {{
+            try {{ return $store.GetDefaultFolder($folderCode) }} catch {{}}
+        }}
+        try {{ return $ns.GetDefaultFolder($folderCode) }} catch {{}}
+        return $null
+    }}
+    if ($targetName -eq "archive") {{
+        $root = $null
+        if ($store) {{ try {{ $root = $store.GetRootFolder() }} catch {{}} }}
+        if (-not $root) {{ try {{ $root = $ns.DefaultStore.GetRootFolder() }} catch {{}} }}
+        if ($root) {{
+            foreach ($f in $root.Folders) {{
+                $n = ([string]$f.Name).Trim().ToLower()
+                if ($n -eq "archive" -or $n -eq "보관함" -or $n -eq "보관" -or $n -eq "アーカイブ") {{
+                    return $f
+                }}
+            }}
+        }}
+    }}
+    return $null
+}}
+
+$results = New-Object System.Collections.ArrayList
+foreach ($entry in $req.items) {{
+    $eid = [string]$entry.entryId
+    if (-not $eid -or $eid.StartsWith("draft-") -or $eid.StartsWith("sent-")) {{ continue }}
+    try {{
+        $item = $ns.GetItemFromID($eid)
+        if (-not $item) {{ continue }}
+        $store = $null
+        try {{
+            if ($item.Parent -and $item.Parent.Store) {{
+                $store = $item.Parent.Store
+            }}
+        }} catch {{}}
+        if (-not $store -and $entry.accountEmail) {{
+            foreach ($acc in $ns.Accounts) {{
+                if ($acc.SmtpAddress -ieq [string]$entry.accountEmail) {{
+                    $store = $acc.DeliveryStore
+                    break
+                }}
+            }}
+        }}
+        $dest = Resolve-TargetFolder $store $target
+        if (-not $dest) {{ continue }}
+        # Skip if already inside the destination folder
+        try {{
+            if ($item.Parent -and $item.Parent.EntryID -eq $dest.EntryID) {{ continue }}
+        }} catch {{}}
+        $moved = $item.Move($dest)
+        $newId = ""
+        try {{ if ($moved) {{ $newId = [string]$moved.EntryID }} }} catch {{}}
+        if ($newId) {{
+            [void]$results.Add([PSCustomObject]@{{
+                messageId  = [string]$entry.messageId
+                newEntryId = $newId
+            }})
+        }}
+    }} catch {{}}
+}}
+
+if ($results.Count -gt 0) {{
+    try {{
+        if ($ol.Explorers.Count -eq 0) {{
+            $ns.SendAndReceive($false)
+            Start-Sleep -Milliseconds 1500
+        }}
+    }} catch {{}}
+}}
+
+if ($results.Count -eq 0) {{
+    Write-Output "[]"
+}} else {{
+    $json = $results | ConvertTo-Json -Depth 4 -Compress
+    if ($results.Count -eq 1) {{ $json = "[$json]" }}
+    Write-Output $json
+}}
+"#,
+        req_path = req_path_escaped
+    );
+
+    let stdout = run_powershell_utf8(&script)?;
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<OutlookMoveItemResult>>(&stdout)
+        .map_err(|e| format!("Failed to parse Outlook move result: {} (raw: {})", e, stdout))
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_messages_read(entry_ids: &[String], is_unread: bool) -> Result<(), String> {
+    let valid_ids: Vec<&String> = entry_ids
+        .iter()
+        .filter(|id| {
+            let t = id.trim();
+            !t.is_empty() && !t.starts_with("draft-") && !t.starts_with("sent-")
+        })
+        .collect();
+    if valid_ids.is_empty() {
+        return Ok(());
+    }
+
+    let req_path = temp_json_path("outlook_read");
+    let _guard = TempFileGuard(req_path.clone());
+    let payload = serde_json::json!({
+        "entryIds": valid_ids,
+        "isUnread": is_unread,
+    });
+    std::fs::write(&req_path, payload.to_string()).map_err(|e| e.to_string())?;
+
+    let req_path_escaped = req_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        r#"
+$req = Get-Content -LiteralPath '{req_path}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$unread = [bool]$req.isUnread
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+foreach ($eid in $req.entryIds) {{
+    try {{
+        $item = $ns.GetItemFromID([string]$eid)
+        if ($item -and ([bool]$item.UnRead -ne $unread)) {{
+            $item.UnRead = $unread
+            $item.Save()
+        }}
+    }} catch {{}}
+}}
+Write-Output "OK"
 "#,
         req_path = req_path_escaped
     );

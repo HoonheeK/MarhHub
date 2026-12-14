@@ -369,11 +369,30 @@ async fn hub_set_messages_read(
     is_unread: bool,
 ) -> Result<usize, String> {
     let db = collab_db_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let db_for_outlook = db.clone();
+    let ids_for_outlook = message_ids.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
         db::set_messages_read(&db, &message_ids, is_unread)
     })
     .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    .map_err(|e| format!("Task join error: {e}"))??;
+
+    // Best-effort background sync of Read/Unread status to Classic Outlook (and Exchange Online/OWA)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut outlook_entry_ids: Vec<String> = Vec::new();
+        for id in &ids_for_outlook {
+            if let Ok(Some(msg)) = db::get_message_by_id(&db_for_outlook, id) {
+                if msg.provider == "outlook-local" && !msg.external_id.trim().is_empty() {
+                    outlook_entry_ids.push(msg.external_id);
+                }
+            }
+        }
+        if !outlook_entry_ids.is_empty() {
+            let _ = outlook_local::set_messages_read(&outlook_entry_ids, is_unread);
+        }
+    });
+
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -420,7 +439,52 @@ fn hub_move_messages_to_folder(
     target_folder: String,
 ) -> Result<usize, String> {
     let db = collab_db_path(&app)?;
-    db::move_messages_to_folder(&db, &message_ids, &target_folder)
+    let moved_count = db::move_messages_to_folder(&db, &message_ids, &target_folder)?;
+
+    // Best-effort background sync to Classic Outlook folders (spam -> Junk, trash -> Deleted Items, inbox -> Inbox, archive -> Archive)
+    let normalized_target = target_folder.trim().to_lowercase();
+    if matches!(normalized_target.as_str(), "spam" | "trash" | "inbox" | "archive") {
+        let accounts_map: std::collections::HashMap<String, String> =
+            db::list_connected_accounts(&db)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| (a.id, a.email))
+                .collect();
+        let mut outlook_items: Vec<outlook_local::OutlookMoveItemInput> = Vec::new();
+        for id in &message_ids {
+            if let Ok(Some(msg)) = db::get_message_by_id(&db, id) {
+                if msg.provider == "outlook-local" && !msg.external_id.trim().is_empty() {
+                    let acc_email = accounts_map
+                        .get(&msg.account_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    outlook_items.push(outlook_local::OutlookMoveItemInput {
+                        message_id: msg.id,
+                        account_email: acc_email,
+                        entry_id: msg.external_id,
+                    });
+                }
+            }
+        }
+        if !outlook_items.is_empty() {
+            let db_for_update = db.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(results) =
+                    outlook_local::move_messages_to_folder(&outlook_items, &normalized_target)
+                {
+                    for r in results {
+                        let _ = db::update_message_external_id(
+                            &db_for_update,
+                            &r.message_id,
+                            &r.new_entry_id,
+                        );
+                    }
+                }
+            });
+        }
+    }
+
+    Ok(moved_count)
 }
 
 #[tauri::command]
@@ -430,17 +494,28 @@ fn hub_permanently_delete_messages(
 ) -> Result<usize, String> {
     let db = collab_db_path(&app)?;
     // Collect any draft messages so we can also remove their synced copies from remote IMAP Drafts
-    let mut remote_drafts_to_delete: Vec<(String, String, String)> = Vec::new();
+    let mut remote_drafts_to_delete: Vec<(String, String, String, String, String)> = Vec::new();
     for id in &message_ids {
-        if id.starts_with("draft-") {
-            if let Ok(Some(msg)) = db::get_message_by_id(&db, id) {
-                if !msg.account_id.trim().is_empty() && !msg.sender_address.trim().is_empty() {
-                    remote_drafts_to_delete.push((
-                        msg.account_id,
-                        msg.sender_address,
-                        id.clone(),
-                    ));
-                }
+        if let Ok(Some(msg)) = db::get_message_by_id(&db, id) {
+            if msg.provider == "outlook-local" && !msg.external_id.trim().is_empty() {
+                remote_drafts_to_delete.push((
+                    msg.provider,
+                    msg.account_id,
+                    msg.sender_address,
+                    id.clone(),
+                    msg.external_id,
+                ));
+            } else if id.starts_with("draft-")
+                && !msg.account_id.trim().is_empty()
+                && !msg.sender_address.trim().is_empty()
+            {
+                remote_drafts_to_delete.push((
+                    msg.provider,
+                    msg.account_id,
+                    msg.sender_address,
+                    id.clone(),
+                    msg.external_id,
+                ));
             }
         }
     }
@@ -448,16 +523,19 @@ fn hub_permanently_delete_messages(
     let deleted = db::permanently_delete_messages(&db, &message_ids)?;
 
     if !remote_drafts_to_delete.is_empty() {
-        if let Ok(vpath) = vault_file_path(&app) {
-            tauri::async_runtime::spawn_blocking(move || {
-                for (account_id, from_email, draft_id) in remote_drafts_to_delete {
-                    if let Some(raw_secret) = vault::get_secret(&vpath, &account_id) {
+        let vpath_opt = vault_file_path(&app).ok();
+        tauri::async_runtime::spawn_blocking(move || {
+            for (provider, account_id, from_email, draft_id, external_id) in remote_drafts_to_delete {
+                if provider == "outlook-local" {
+                    let _ = outlook_local::delete_draft(&external_id);
+                } else if let Some(ref vpath) = vpath_opt {
+                    if let Some(raw_secret) = vault::get_secret(vpath, &account_id) {
                         let cfg = parse_naver_vault_config(&from_email, &raw_secret);
                         let _ = naver_mail_caldav::imap_delete_draft_message(&cfg, &draft_id);
                     }
                 }
-            });
-        }
+            }
+        });
     }
 
     Ok(deleted)
@@ -1418,11 +1496,19 @@ fn hub_save_draft(
         .take(160)
         .collect();
 
+    let existing_external_id = db::get_message_by_id(&db, &final_id)
+        .ok()
+        .flatten()
+        .map(|m| m.external_id)
+        .filter(|eid| !eid.trim().is_empty() && !eid.starts_with("draft-"));
+
     let draft_record = UnifiedMessageRecord {
         id: final_id.clone(),
-        provider,
+        provider: provider.clone(),
         account_id: account_id.clone(),
-        external_id: final_id.clone(),
+        external_id: existing_external_id
+            .clone()
+            .unwrap_or_else(|| final_id.clone()),
         kind: "email".to_string(),
         sender_name: format!("To: {}", to_summary),
         sender_address: from_email.clone(),
@@ -1455,8 +1541,50 @@ fn hub_save_draft(
     db::insert_message(&db, &draft_record)?;
     let _ = app.emit_to("main", "marhhub:mail-sent", ());
 
-    // Best-effort background sync to the From account's remote IMAP Drafts folder
-    if !account_id.trim().is_empty() && from_email.contains('@') {
+    // Best-effort background sync to remote Drafts folder (Outlook Classic COM -> Exchange Online/OWA, or IMAP Drafts)
+    if provider == "outlook-local" {
+        let app_handle = app.clone();
+        let db_for_sync = db.clone();
+        let sync_draft_id = final_id.clone();
+        let sync_from = from_email.clone();
+        let sync_existing_entry = existing_external_id;
+        let sync_to = to.clone();
+        let sync_cc = cc.clone();
+        let sync_subject = subject.clone();
+        let sync_text = body_text.clone();
+        let sync_html = body_html.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let res = outlook_local::save_draft(
+                &sync_from,
+                sync_existing_entry.as_deref(),
+                &sync_to,
+                &sync_cc,
+                &sync_subject,
+                &sync_text,
+                sync_html.as_deref(),
+            );
+            let payload = match res {
+                Ok(saved) => {
+                    let _ = db::update_message_external_id(
+                        &db_for_sync,
+                        &sync_draft_id,
+                        &saved.entry_id,
+                    );
+                    serde_json::json!({
+                        "draftId": sync_draft_id,
+                        "ok": true,
+                        "folder": saved.folder,
+                    })
+                }
+                Err(err) => serde_json::json!({
+                    "draftId": sync_draft_id,
+                    "ok": false,
+                    "error": err,
+                }),
+            };
+            let _ = app_handle.emit("marhhub:draft-remote-sync", payload);
+        });
+    } else if !account_id.trim().is_empty() && from_email.contains('@') {
         if let Ok(vpath) = vault_file_path(&app) {
             if let Some(raw_secret) = vault::get_secret(&vpath, &account_id) {
                 let cfg = parse_naver_vault_config(&from_email, &raw_secret);
@@ -1618,10 +1746,22 @@ async fn hub_send_smtp_mail(
         };
         let _ = db::insert_message(&db, &sent_record);
 
-        // Remove the draft from Draft folder (local + remote IMAP Drafts) once sent successfully
+        // Remove the draft from Draft folder (local + Outlook/IMAP remote Drafts) once sent successfully
         if let Some(did) = draft_id.filter(|s| !s.trim().is_empty()) {
+            let outlook_entry_to_delete = if sent_record.provider == "outlook-local" {
+                db::get_message_by_id(&db, &did)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.external_id)
+            } else {
+                None
+            };
             let _ = db::permanently_delete_messages(&db, &[did.clone()]);
-            if let Some(cfg_cleanup) = cfg_for_draft_cleanup {
+            if let Some(entry_id) = outlook_entry_to_delete {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = outlook_local::delete_draft(&entry_id);
+                });
+            } else if let Some(cfg_cleanup) = cfg_for_draft_cleanup {
                 tauri::async_runtime::spawn_blocking(move || {
                     let _ = naver_mail_caldav::imap_delete_draft_message(&cfg_cleanup, &did);
                 });

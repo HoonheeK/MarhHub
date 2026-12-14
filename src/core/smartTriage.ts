@@ -1,6 +1,6 @@
 import type { UnifiedMessage } from "./models";
 
-export type SmartTriageBucket = "reply" | "updates" | "promo";
+export type SmartTriageBucket = "reply" | "updates" | "promo" | "spam";
 export type SmartTriageFilter = "all" | SmartTriageBucket;
 
 export interface SmartTriageResult {
@@ -49,7 +49,7 @@ const OVERRIDES_STORAGE_KEY = "marhhub_smart_triage_overrides_v1";
 const MODEL_STORAGE_KEY = "marhhub_smart_triage_model_v1";
 const REVIEWED_STORAGE_KEY = "marhhub_smart_triage_reviewed_v1";
 const CUSTOM_KEYWORDS_STORAGE_KEY = "marhhub_smart_triage_custom_keywords_v1";
-const BUCKETS: SmartTriageBucket[] = ["reply", "updates", "promo"];
+const BUCKETS: SmartTriageBucket[] = ["reply", "updates", "promo", "spam"];
 const MAX_VOCAB_SIZE = 5000;
 const MAX_REVIEWED_ENTRIES = 10000;
 
@@ -57,8 +57,8 @@ export function createEmptySmartTriageModel(): SmartTriageModel {
   return {
     version: 1,
     totalTrained: 0,
-    classDocCounts: { reply: 0, updates: 0, promo: 0 },
-    classTokenTotals: { reply: 0, updates: 0, promo: 0 },
+    classDocCounts: { reply: 0, updates: 0, promo: 0, spam: 0 },
+    classTokenTotals: { reply: 0, updates: 0, promo: 0, spam: 0 },
     tokenCounts: {},
     updatedAt: new Date().toISOString(),
   };
@@ -126,11 +126,13 @@ export function loadSmartTriageModel(): SmartTriageModel {
         reply: Number(parsed.classDocCounts?.reply || 0),
         updates: Number(parsed.classDocCounts?.updates || 0),
         promo: Number(parsed.classDocCounts?.promo || 0),
+        spam: Number(parsed.classDocCounts?.spam || 0),
       },
       classTokenTotals: {
         reply: Number(parsed.classTokenTotals?.reply || 0),
         updates: Number(parsed.classTokenTotals?.updates || 0),
         promo: Number(parsed.classTokenTotals?.promo || 0),
+        spam: Number(parsed.classTokenTotals?.spam || 0),
       },
       tokenCounts:
         parsed.tokenCounts && typeof parsed.tokenCounts === "object" ? parsed.tokenCounts : {},
@@ -211,7 +213,7 @@ export function clearSmartTriageReviewed(): SmartTriageReviewedMap {
 }
 
 export function createEmptyCustomKeywords(): SmartTriageCustomKeywords {
-  return { reply: [], updates: [], promo: [] };
+  return { reply: [], updates: [], promo: [], spam: [] };
 }
 
 export function loadSmartTriageCustomKeywords(): SmartTriageCustomKeywords {
@@ -223,6 +225,7 @@ export function loadSmartTriageCustomKeywords(): SmartTriageCustomKeywords {
       reply: Array.isArray(parsed.reply) ? parsed.reply.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [],
       updates: Array.isArray(parsed.updates) ? parsed.updates.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [],
       promo: Array.isArray(parsed.promo) ? parsed.promo.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [],
+      spam: Array.isArray(parsed.spam) ? parsed.spam.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [],
     };
   } catch {
     return createEmptyCustomKeywords();
@@ -246,6 +249,7 @@ export function addSmartTriageCustomKeywords(
     reply: [...cur.reply],
     updates: [...cur.updates],
     promo: [...cur.promo],
+    spam: [...(cur.spam || [])],
   };
   for (const b of BUCKETS) {
     const list = additions[b];
@@ -335,11 +339,13 @@ export function importSmartTriageBundle(jsonText: string): {
       reply: Number(m?.classDocCounts?.reply || 0),
       updates: Number(m?.classDocCounts?.updates || 0),
       promo: Number(m?.classDocCounts?.promo || 0),
+      spam: Number(m?.classDocCounts?.spam || 0),
     },
     classTokenTotals: {
       reply: Number(m?.classTokenTotals?.reply || 0),
       updates: Number(m?.classTokenTotals?.updates || 0),
       promo: Number(m?.classTokenTotals?.promo || 0),
+      spam: Number(m?.classTokenTotals?.spam || 0),
     },
     tokenCounts: m?.tokenCounts && typeof m.tokenCounts === "object" ? m.tokenCounts : {},
     updatedAt: new Date().toISOString(),
@@ -351,6 +357,7 @@ export function importSmartTriageBundle(jsonText: string): {
         reply: Array.isArray(parsed.customKeywords.reply) ? parsed.customKeywords.reply : [],
         updates: Array.isArray(parsed.customKeywords.updates) ? parsed.customKeywords.updates : [],
         promo: Array.isArray(parsed.customKeywords.promo) ? parsed.customKeywords.promo : [],
+        spam: Array.isArray(parsed.customKeywords.spam) ? parsed.customKeywords.spam : [],
       }
     : loadSmartTriageCustomKeywords();
   saveSmartTriageOverrides(overrides);
@@ -497,9 +504,15 @@ export function trainSmartTriageModel(
     model.classDocCounts[bucket] = (model.classDocCounts[bucket] || 0) + 1;
     const feats = extractTriageFeatures(msg, knownContactEmails);
     for (const [token, weight] of feats) {
-      const existing = model.tokenCounts[token]
-        ? { ...model.tokenCounts[token] }
-        : { reply: 0, updates: 0, promo: 0 };
+      const existingRaw = model.tokenCounts[token];
+      const existing: Record<SmartTriageBucket, number> = existingRaw
+        ? {
+            reply: existingRaw.reply || 0,
+            updates: existingRaw.updates || 0,
+            promo: existingRaw.promo || 0,
+            spam: existingRaw.spam || 0,
+          }
+        : { reply: 0, updates: 0, promo: 0, spam: 0 };
       existing[bucket] = (existing[bucket] || 0) + weight;
       model.tokenCounts[token] = existing;
       model.classTokenTotals[bucket] = (model.classTokenTotals[bucket] || 0) + weight;
@@ -518,7 +531,7 @@ export function trainSmartTriageModel(
     scored.sort((a, b) => b.score - a.score);
     const keepSet = new Set(scored.slice(0, MAX_VOCAB_SIZE).map((x) => x.k));
     const pruned: Record<string, Record<SmartTriageBucket, number>> = {};
-    const newTotals: Record<SmartTriageBucket, number> = { reply: 0, updates: 0, promo: 0 };
+    const newTotals: Record<SmartTriageBucket, number> = { reply: 0, updates: 0, promo: 0, spam: 0 };
     for (const k of keepSet) {
       const c = model.tokenCounts[k];
       pruned[k] = c;
@@ -567,7 +580,7 @@ export function predictNaiveBayes(
   if (matchedFeatures === 0) return null;
 
   const alpha = 1.0;
-  const logScores: Record<SmartTriageBucket, number> = { reply: 0, updates: 0, promo: 0 };
+  const logScores: Record<SmartTriageBucket, number> = { reply: 0, updates: 0, promo: 0, spam: 0 };
   const totalDocs = model.totalTrained + BUCKETS.length;
 
   for (const b of BUCKETS) {
@@ -584,13 +597,14 @@ export function predictNaiveBayes(
   }
 
   // Softmax normalization
-  const maxLog = Math.max(logScores.reply, logScores.updates, logScores.promo);
+  const maxLog = Math.max(logScores.reply, logScores.updates, logScores.promo, logScores.spam);
   const expScores: Record<SmartTriageBucket, number> = {
     reply: Math.exp(logScores.reply - maxLog),
     updates: Math.exp(logScores.updates - maxLog),
     promo: Math.exp(logScores.promo - maxLog),
+    spam: Math.exp(logScores.spam - maxLog),
   };
-  const sumExp = expScores.reply + expScores.updates + expScores.promo || 1;
+  const sumExp = expScores.reply + expScores.updates + expScores.promo + expScores.spam || 1;
   const probs: Array<{ bucket: SmartTriageBucket; prob: number }> = BUCKETS.map((b) => ({
     bucket: b,
     prob: expScores[b] / sumExp,
@@ -690,6 +704,23 @@ export const DEFAULT_TRIAGE_CRITERIA: Record<SmartTriageBucket, DefaultTriageRul
       label: "Marketing Sender Prefix",
       weight: "+2",
       detail: "Prefixes like newsletter@, promo@, deals@, marketing@, shop@, hello@, team@",
+    },
+  ],
+  spam: [
+    {
+      label: "Spam Subject Tag / Header",
+      weight: "Immediate",
+      detail: "Subjects tagged [SPAM], ***SPAM***, [JUNK], or [스팸]",
+    },
+    {
+      label: "Phishing / Scam / Junk Keywords",
+      weight: "+4",
+      detail: "Suspicious lottery, crypto giveaway, urgent account suspension phishing, casino/loan/adult spam",
+    },
+    {
+      label: "Learned Spam Senders & Custom Keywords",
+      weight: "+3",
+      detail: "Senders or custom keywords you trained as Spam in Triage Lab",
     },
   ],
 };
@@ -900,16 +931,34 @@ export function classifyEmailSmartTriage(
   }
 
   // 4. Score each bucket strictly (Reply requires positive human/action evidence!)
+  const SPAM_SUBJECT_TAG = /^\s*(\[SPAM\]|\*{2,3}\s*SPAM\s*\*{2,3}|\[JUNK\]|\[스팸\])/i;
+  const SPAM_KEYWORD_REGEX =
+    /(you\s+have\s+won|claim\s+your\s+prize|nigerian\s+prince|wire\s+transfer\s+urgent|verify\s+your\s+account\s+immediately|suspended\s+unless\s+you|bitcoin\s+giveaway|crypto\s+doubler|online\s+casino|slot\s+machine|대출\s*승인|최저\s*금리\s*대출|바카라|카지노|토토\s*사이트|성인\s*광고|당첨\s*축하|계정\s*정지\s*예정)/i;
+
+  if (SPAM_SUBJECT_TAG.test(subject)) {
+    return { bucket: "spam", reason: "Spam Subject Tag", isLearned: false };
+  }
+
   let promoScore = 0;
   let updateScore = 0;
   let replyScore = 0;
+  let spamScore = 0;
   const replyReasons: string[] = [];
   let matchedCustomPromo: string | null = null;
   let matchedCustomUpdate: string | null = null;
+  let matchedCustomSpam: string | null = null;
 
   // User-added / AI-generated multilingual custom keyword criteria (100% Zero-AI local check)
   if (ctx.customKeywords) {
     const lowerCombined = combined.toLowerCase();
+    for (const kw of ctx.customKeywords.spam || []) {
+      const k = kw.trim().toLowerCase();
+      if (k && lowerCombined.includes(k)) {
+        spamScore += 4;
+        matchedCustomSpam = kw.trim();
+        break;
+      }
+    }
     for (const kw of ctx.customKeywords.promo || []) {
       const k = kw.trim().toLowerCase();
       if (k && lowerCombined.includes(k)) {
@@ -936,9 +985,14 @@ export function classifyEmailSmartTriage(
     }
   }
 
+  if (SPAM_KEYWORD_REGEX.test(combined)) {
+    spamScore += 4;
+  }
+
   // Mild NB blend when moderately confident
   if (nb && nb.confidence >= 0.48 && nb.margin >= 0.12) {
-    if (nb.bucket === "promo") promoScore += 2;
+    if (nb.bucket === "spam") spamScore += 3;
+    else if (nb.bucket === "promo") promoScore += 2;
     else if (nb.bucket === "updates") updateScore += 2;
     else if (nb.bucket === "reply") {
       replyScore += 2;
@@ -989,6 +1043,18 @@ export function classifyEmailSmartTriage(
   }
 
   // 5. Decision priority:
+  if (spamScore >= 3) {
+    return {
+      bucket: "spam",
+      reason: matchedCustomSpam
+        ? `Custom Keyword ("${matchedCustomSpam}")`
+        : SPAM_KEYWORD_REGEX.test(combined)
+          ? "Spam / Phishing Pattern"
+          : "Learned Spam Model",
+      isLearned: Boolean(matchedCustomSpam) || nb?.bucket === "spam",
+    };
+  }
+
   if (replyScore >= 4 && promoScore < 4) {
     return {
       bucket: "reply",

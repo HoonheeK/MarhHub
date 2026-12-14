@@ -968,7 +968,9 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
             ? "Updates"
             : bucket === "promo"
               ? "Promo / News"
-              : "Auto (Default)";
+              : bucket === "spam"
+                ? "Spam"
+                : "Auto (Default)";
       showToast(`Smart Triage learned: ${clean} → ${label}`);
     },
     [showToast, knownContactEmails, triageOverrides, triageModel]
@@ -1683,7 +1685,7 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
   // Smart Triage classification map & bucket counts (active in Inbox and all My Folders)
   const { triageByMsgId, triageCounts } = useMemo(() => {
     const map = new Map<string, SmartTriageResult>();
-    const counts = { all: sortedMessages.length, reply: 0, updates: 0, promo: 0, replyUnread: 0 };
+    const counts = { all: sortedMessages.length, reply: 0, updates: 0, promo: 0, spam: 0, replyUnread: 0 };
     if (!isSmartTriageFolder) {
       return { triageByMsgId: map, triageCounts: counts };
     }
@@ -1701,6 +1703,8 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
         if (m.isUnread) counts.replyUnread += 1;
       } else if (res.bucket === "updates") {
         counts.updates += 1;
+      } else if (res.bucket === "spam") {
+        counts.spam += 1;
       } else {
         counts.promo += 1;
       }
@@ -3723,21 +3727,24 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                             onChange={(e) =>
                               setSmartTriageFilter(e.target.value as SmartTriageFilter)
                             }
-                            title="Filter by Smart Triage category (Reply / Info / Promo)"
+                            title="Filter by Smart Triage category (Reply / Info / Promo / Spam)"
                             className={`w-full min-w-0 rounded-md border px-1.5 py-1 text-[11px] font-medium focus:outline-none cursor-pointer truncate ${
                               smartTriageFilter === "reply"
                                 ? "bg-rose-500/15 border-rose-500/50 text-rose-200"
                                 : smartTriageFilter === "updates"
                                   ? "bg-amber-500/15 border-amber-500/50 text-amber-200"
-                                  : smartTriageFilter === "promo"
-                                    ? "bg-slate-800 border-slate-500 text-slate-100"
-                                    : "bg-slate-950 border-slate-800 text-slate-300"
+                                  : smartTriageFilter === "spam"
+                                    ? "bg-orange-500/15 border-orange-500/50 text-orange-200"
+                                    : smartTriageFilter === "promo"
+                                      ? "bg-slate-800 border-slate-500 text-slate-100"
+                                      : "bg-slate-950 border-slate-800 text-slate-300"
                             }`}
                           >
                             <option value="all">Triage: All ({triageCounts.all})</option>
                             <option value="reply">Reply ({triageCounts.reply})</option>
                             <option value="updates">Info ({triageCounts.updates})</option>
                             <option value="promo">Promo ({triageCounts.promo})</option>
+                            <option value="spam">Spam ({triageCounts.spam})</option>
                           </select>
                         )}
 
@@ -4117,13 +4124,21 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                                     if (!tr) return null;
                                     const rev = triageReviewed[msg.id];
                                     const bucketLabel = (b: SmartTriageBucket) =>
-                                      b === "reply" ? "Reply" : b === "updates" ? "Info" : "Promo";
+                                      b === "reply"
+                                        ? "Reply"
+                                        : b === "updates"
+                                          ? "Info"
+                                          : b === "spam"
+                                            ? "Spam"
+                                            : "Promo";
                                     const badgeCls =
                                       tr.bucket === "reply"
                                         ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
                                         : tr.bucket === "updates"
                                           ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                                          : "bg-slate-800 border-slate-700 text-slate-400";
+                                          : tr.bucket === "spam"
+                                            ? "bg-orange-500/15 border-orange-500/40 text-orange-300"
+                                            : "bg-slate-800 border-slate-700 text-slate-400";
                                     const label = bucketLabel(tr.bucket);
                                     const isUpdated = Boolean(rev?.changed);
                                     const updatedTooltip =
@@ -5351,12 +5366,13 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                         <div className="text-[10px] text-slate-500 mb-1">
                           Smart Triage (Learn Sender)
                         </div>
-                        <div className="grid grid-cols-4 gap-1">
+                        <div className="grid grid-cols-5 gap-1">
                           {(
                             [
                               { id: "reply" as SmartTriageBucket, label: "Reply", cls: "text-rose-300 hover:bg-rose-600/30 border-rose-500/40" },
                               { id: "updates" as SmartTriageBucket, label: "Info", cls: "text-amber-300 hover:bg-amber-600/30 border-amber-500/40" },
                               { id: "promo" as SmartTriageBucket, label: "Promo", cls: "text-slate-300 hover:bg-slate-700 border-slate-600" },
+                              { id: "spam" as SmartTriageBucket, label: "Spam", cls: "text-orange-300 hover:bg-orange-600/30 border-orange-500/40" },
                             ]
                           ).map((opt) => {
                             const cur =

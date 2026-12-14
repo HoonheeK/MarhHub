@@ -1,6 +1,6 @@
 [package]
 name = "marhhub"
-version = "0.2.0"
+version = "0.3.0"
 description = "MarhHub — Multi-Ecosystem Collaboration & Attachment Provenance Hub"
 authors = ["Marhsoft"]
 edition = "2021"
