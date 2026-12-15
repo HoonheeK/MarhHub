@@ -237,6 +237,28 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     return state.messages.find((m) => m.id === messageId) || null;
   }
 
+  async listThreadMessages(messageId: string): Promise<UnifiedMessage[]> {
+    const state = this.loadState();
+    const seed = state.messages.find((m) => m.id === messageId);
+    if (!seed) return [];
+    const norm = (s: string) =>
+      s
+        .replace(/^(?:\s*(?:\[외부(?:메일)?\]|\[external\]|\[ext\]|re\s*(?:\[\d+\]|\(\d+\))?[:：]|fw[d]?\s*(?:\[\d+\]|\(\d+\))?[:：]|회신[:：]|답장[:：]|전달[:：]|返信[:：]|転送[:：]))+/i, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+    const seedKey = norm(seed.subject || "");
+    const matched = state.messages.filter((m) => {
+      if (m.id === seed.id) return true;
+      if (seed.conversationId && m.conversationId && m.conversationId === seed.conversationId) {
+        return true;
+      }
+      return Boolean(seedKey && norm(m.subject || "") === seedKey);
+    });
+    matched.sort((a, b) => (Date.parse(a.receivedAt) || 0) - (Date.parse(b.receivedAt) || 0));
+    return matched;
+  }
+
   async getFolderCounts(): Promise<FolderCounts> {
     const state = this.loadState();
     const counts: FolderCounts = {
@@ -1060,6 +1082,16 @@ export class WebPlatformAdapter implements IPlatformAdapter {
   }
   async emitMailRulesUpdated(): Promise<void> {}
   async onMailRulesNavigateEvent(): Promise<() => void> {
+    return () => {};
+  }
+  async openThreadFlowWindow(): Promise<boolean> {
+    return false;
+  }
+  async onThreadFlowNavigateEvent(): Promise<() => void> {
+    return () => {};
+  }
+  async emitThreadFlowSelectMessage(): Promise<void> {}
+  async onThreadFlowSelectMessageEvent(): Promise<() => void> {
     return () => {};
   }
   async closeCurrentWindow(): Promise<void> {}

@@ -50,6 +50,7 @@ import {
 } from "./core/updater";
 import { CopyableErrorBox } from "./ui/CopyableErrorBox";
 import { StandaloneMailRulesWindow } from "./ui/StandaloneMailRulesWindow";
+import { StandaloneThreadFlowWindow } from "./ui/StandaloneThreadFlowWindow";
 import { StandaloneTriageLabWindow } from "./ui/StandaloneTriageLabWindow";
 import { ProviderBadge } from "./ui/ProviderBadge";
 import {
@@ -75,6 +76,8 @@ export const App: React.FC = () => {
   const isMailRulesWindow = urlParams.get("window") === "mail-rules";
   const mailRulesInitialFolder = urlParams.get("folder") || "inbox";
   const mailRulesInitialSeedMsgId = urlParams.get("seedMsgId");
+  const isThreadFlowWindow = urlParams.get("window") === "thread-flow";
+  const threadFlowInitialMsgId = urlParams.get("msgId");
   const composeMsgId = urlParams.get("msgId");
   const prefInitialSection = (urlParams.get("section") as PrefSection) || "general";
   const prefInitialSubTab = (urlParams.get("subtab") as EmailPrefSubTab) || "general";
@@ -175,7 +178,8 @@ export const App: React.FC = () => {
     !isViewerWindow &&
     !isPreferencesWindow &&
     !isTriageLabWindow &&
-    !isMailRulesWindow;
+    !isMailRulesWindow &&
+    !isThreadFlowWindow;
 
   useEffect(() => {
     if (!isMainWindow || !initialized) return;
@@ -711,6 +715,12 @@ export const App: React.FC = () => {
     headerDragStartRef.current = null;
     handleToggleMaximize();
   };
+
+  if (isThreadFlowWindow) {
+    return (
+      <StandaloneThreadFlowWindow initialMsgId={threadFlowInitialMsgId} />
+    );
+  }
 
   if (isMailRulesWindow) {
     return (

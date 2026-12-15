@@ -53,6 +53,7 @@ export interface IPlatformAdapter {
   // Unified Messages & Folder Triage
   listMessages(folder?: string, provider?: string, query?: string): Promise<UnifiedMessage[]>;
   getMessageById(messageId: string): Promise<UnifiedMessage | null>;
+  listThreadMessages(messageId: string): Promise<UnifiedMessage[]>;
   getFolderCounts(): Promise<FolderCounts>;
   listMailFolders(): Promise<MailFolder[]>;
   createMailFolder(name: string, parentId?: string | null, icon?: string | null): Promise<MailFolder>;
@@ -209,6 +210,14 @@ export interface IPlatformAdapter {
   emitMailRulesUpdated(mailChanged?: boolean): Promise<void>;
   onMailRulesNavigateEvent(
     handler: (payload: { folderId?: string; seedMessageId?: string | null }) => void
+  ): Promise<() => void>;
+  openThreadFlowWindow(messageId: string, titleHint?: string): Promise<boolean>;
+  onThreadFlowNavigateEvent(
+    handler: (payload: { messageId?: string }) => void
+  ): Promise<() => void>;
+  emitThreadFlowSelectMessage(messageId: string, folderId: string): Promise<void>;
+  onThreadFlowSelectMessageEvent(
+    handler: (payload: { messageId: string; folderId: string }) => void
   ): Promise<() => void>;
   closeCurrentWindow(): Promise<void>;
   onMailSentEvent(handler: () => void): Promise<() => void>;

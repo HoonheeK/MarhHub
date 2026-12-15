@@ -41,6 +41,7 @@ import {
   FolderOpen,
   FolderPlus,
   Forward,
+  GitBranch,
   Globe,
   GraduationCap,
   Heart,
@@ -103,6 +104,7 @@ import { EmailBodyViewer, type EmailBodyViewerHandle } from "./EmailBodyViewer";
 import { ExtractContactsModal } from "./ExtractContactsModal";
 import { MailComposeModal, type ComposeMode } from "./MailComposeModal";
 import { MailRulesModal } from "./MailRulesModal";
+import { MailThreadFlowModal } from "./MailThreadFlowModal";
 import { SmartTriageCalibrationModal } from "./SmartTriageCalibrationModal";
 import {
   executeMailRules,
@@ -357,6 +359,16 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
 
   const selectedMessageRef = useRef<UnifiedMessage | null>(selectedMessage);
   selectedMessageRef.current = selectedMessage;
+
+  const emailFontByLang = useMemo(
+    () => ({
+      latin: resolveEmailFontStack(generalPrefs, "latin"),
+      ko: resolveEmailFontStack(generalPrefs, "ko"),
+      ja: resolveEmailFontStack(generalPrefs, "ja"),
+      zh: resolveEmailFontStack(generalPrefs, "zh"),
+    }),
+    [generalPrefs]
+  );
 
   const selectedMessageFontStack = useMemo(() => {
     if (!selectedMessage) return undefined;
@@ -1202,6 +1214,47 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
 
   // Custom Context Menu & Compose Modal state
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [threadFlowSeedMessage, setThreadFlowSeedMessage] =
+    useState<UnifiedMessage | null>(null);
+
+  const openThreadFlow = useCallback(
+    async (msg: UnifiedMessage) => {
+      setContextMenu(null);
+      if (adapter.env === "tauri-windows") {
+        try {
+          const opened = await adapter.openThreadFlowWindow(msg.id, msg.subject);
+          if (opened) return;
+        } catch (err) {
+          showToast(
+            `Failed to open Thread Flow window: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+      setThreadFlowSeedMessage(msg);
+    },
+    [adapter, showToast]
+  );
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    adapter
+      .onThreadFlowSelectMessageEvent(({ messageId, folderId }) => {
+        const targetFolder = folderId || "inbox";
+        if (targetFolder !== folderFilter) {
+          void setFolderFilter(targetFolder);
+        }
+        setSelectedMessageId(messageId);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [adapter, folderFilter, setFolderFilter, setSelectedMessageId]);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const exportSubmenuRef = useRef<HTMLDivElement>(null);
   const [exportSubmenu, setExportSubmenu] = useState<{
@@ -4083,7 +4136,17 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                             </div>
 
                             {/* Message Column */}
-                            <div className="min-w-0 flex-1">
+                            <div
+                              className="min-w-0 flex-1"
+                              style={{
+                                fontFamily:
+                                  emailFontByLang[
+                                    detectEmailLanguage(
+                                      `${msg.subject || ""} ${msg.senderName || ""} ${msg.snippet || ""}`
+                                    )
+                                  ],
+                              }}
+                            >
                               <div className="flex items-center gap-1.5 mb-0.5">
                                 <button
                                   type="button"
@@ -5249,6 +5312,19 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                   </button>
                 )}
 
+                {count === 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void openThreadFlow(contextMenu.message);
+                    }}
+                    className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-indigo-200 hover:bg-indigo-500/20 transition cursor-pointer"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>View Thread Flow (Re / Fw)</span>
+                  </button>
+                )}
+
                 {count > 1 ? (
                   <>
                     <button
@@ -5721,6 +5797,17 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
               >
                 <Forward className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Forward</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void openThreadFlow(contextMenu.message);
+                }}
+                className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-indigo-200 hover:bg-indigo-500/20 transition cursor-pointer"
+              >
+                <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
+                <span>View Thread Flow (Re / Fw)</span>
               </button>
 
               <div className="my-1 border-t border-slate-800" />
@@ -6316,6 +6403,38 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
         originalMessage={composeState.message}
         onClose={() => setComposeState((s) => ({ ...s, open: false }))}
       />
+
+      {/* Conversation / Thread Flow Dialog (Re / Fw) */}
+      {threadFlowSeedMessage && (
+        <MailThreadFlowModal
+          seedMessage={threadFlowSeedMessage}
+          accounts={accounts}
+          mailFolders={mailFolders}
+          onClose={() => setThreadFlowSeedMessage(null)}
+          onJumpToMessage={(m) => {
+            const targetFolder = m.triageFolder || "inbox";
+            if (targetFolder !== folderFilter) {
+              setFolderFilter(targetFolder);
+            }
+            setSelectedMessageId(m.id);
+          }}
+          onComposeAction={(mode, m) => {
+            setThreadFlowSeedMessage(null);
+            void openCompose(mode === "replyAll" ? "reply-all" : mode, m);
+          }}
+          onOpenViewerWindow={(m) => {
+            void adapter
+              .openViewerWindow(m.id, m.subject)
+              .catch((err: unknown) => {
+                showToast(
+                  `Failed to open Email Viewer: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              });
+          }}
+        />
+      )}
     </div>
   );
 };

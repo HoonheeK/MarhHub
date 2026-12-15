@@ -185,6 +185,10 @@ export interface UnifiedMessage {
   isAutoSubmitted?: boolean;
   toRecipients?: string;
   ccRecipients?: string;
+  rfcMessageId?: string;
+  inReplyTo?: string;
+  referencesHeader?: string;
+  conversationId?: string;
 }
 
 export interface FileIntakeRecord {

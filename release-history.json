@@ -1,5 +1,65 @@
 [
   {
+    "version": "0.4.3",
+    "date": "2026-12-15",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.4.3 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.4.3 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.4.3 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.4.2",
+    "date": "2026-12-15",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.4.2 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.4.2 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.4.2 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.4.1",
+    "date": "2026-12-15",
+    "notes": {
+      "ko": [
+        "Outlook Local 버그 수정"
+      ],
+      "en": [
+        "Outlook Local bug fix"
+      ],
+      "ja": [
+        "Outlook Localのバグ修正"
+      ]
+    }
+  },
+  {
+    "version": "0.4.0",
+    "date": "2026-12-15",
+    "notes": {
+      "ko": [
+        "대화 흐름 보기 기능 추가"
+      ],
+      "en": [
+        "Add conversation flow view feature"
+      ],
+      "ja": [
+        "会話フロー表示機能の追加"
+      ]
+    }
+  },
+  {
     "version": "0.3.0",
     "date": "2026-12-14",
     "notes": {

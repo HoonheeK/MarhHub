@@ -49,10 +49,16 @@ pub struct ParsedNaverAttachment {
     pub bytes: Vec<u8>,
 }
 
+fn default_inbox_triage() -> String {
+    "inbox".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsedNaverMessage {
     pub uid: String,
+    #[serde(default = "default_inbox_triage")]
+    pub triage_folder: String,
     pub subject: String,
     pub sender_name: String,
     pub sender_address: String,
@@ -1098,6 +1104,24 @@ fn test_imap_inbox_count(
     Ok(exists)
 }
 
+fn extract_imap_list_mailbox_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.ends_with('"') {
+        let end = trimmed.len() - 1;
+        let start = trimmed[..end].rfind('"')?;
+        let name = trimmed[start + 1..end].to_string();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    } else if let Some(last) = trimmed.split_whitespace().last() {
+        let name = last.trim_matches('"').to_string();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+    None
+}
+
 fn fetch_via_imap_batch(
     cfg: &NaverServerConfig,
     limit: usize,
@@ -1113,111 +1137,207 @@ fn fetch_via_imap_batch(
     let esc_u = user_id.replace('\\', "\\\\").replace('"', "\\\"");
     let esc_p = app_pw.replace('\\', "\\\\").replace('"', "\\\"");
     imap_send_cmd(&mut reader, "A01", &format!("LOGIN \"{esc_u}\" \"{esc_p}\""))?;
-    let sel = imap_send_cmd(&mut reader, "A02", "SELECT INBOX")?;
 
-    let mut exists = 0usize;
-    for l in sel {
-        if l.ends_with("EXISTS") {
-            let parts: Vec<&str> = l.split_whitespace().collect();
-            if parts.len() >= 2 {
-                exists = parts[1].parse::<usize>().unwrap_or(0);
+    // Discover special-use folders (\Sent, \Drafts, \Archive) in 1 LIST round-trip
+    let mut sent_candidates: Vec<String> = Vec::new();
+    let mut draft_candidates: Vec<String> = Vec::new();
+    let mut archive_candidates: Vec<String> = Vec::new();
+
+    if let Ok(list_lines) = imap_send_cmd(&mut reader, "L01", "LIST \"\" \"*\"") {
+        for line in list_lines {
+            if !line.starts_with("* LIST") {
+                continue;
+            }
+            let lower = line.to_lowercase();
+            let Some(name) = extract_imap_list_mailbox_name(&line) else {
+                continue;
+            };
+            let name_lower = name.trim().to_lowercase();
+            if lower.contains("\\noselect") {
+                continue;
+            }
+            if lower.contains("\\sent") {
+                if !sent_candidates.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                    sent_candidates.push(name.clone());
+                }
+            }
+            if lower.contains("\\drafts") {
+                if !draft_candidates.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                    draft_candidates.push(name.clone());
+                }
+            }
+            if lower.contains("\\archive")
+                || name_lower == "archive"
+                || name_lower == "archives"
+                || name_lower == "inbox.archive"
+            {
+                if !archive_candidates.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                    archive_candidates.push(name);
+                }
             }
         }
     }
 
-    if exists == 0 {
-        let _ = imap_send_cmd(&mut reader, "A99", "LOGOUT");
-        return Ok(FetchBatchResult {
-            messages: Vec::new(),
-            remaining_unsynced: 0,
-        });
+    for fb in ["[Gmail]/Sent Mail", "Sent Messages", "Sent", "SENT", "INBOX.Sent"] {
+        if !sent_candidates.iter().any(|s| s.eq_ignore_ascii_case(fb)) {
+            sent_candidates.push(fb.to_string());
+        }
+    }
+    for fb in ["[Gmail]/Drafts", "Drafts", "Draft", "DRAFTS", "INBOX.Drafts"] {
+        if !draft_candidates.iter().any(|s| s.eq_ignore_ascii_case(fb)) {
+            draft_candidates.push(fb.to_string());
+        }
+    }
+    for fb in ["Archive", "Archives", "ARCHIVE", "INBOX.Archive"] {
+        if !archive_candidates.iter().any(|s| s.eq_ignore_ascii_case(fb)) {
+            archive_candidates.push(fb.to_string());
+        }
     }
 
-    // Fetch all UIDs in 1 round-trip so we skip already-synced messages immediately!
-    let mut all_uids: Vec<String> = Vec::new();
-    if let Ok(search_lines) = imap_send_cmd(&mut reader, "A03", "UID SEARCH ALL") {
-        for line in search_lines {
-            if let Some(rest) = line.strip_prefix("* SEARCH") {
-                for tok in rest.split_whitespace() {
-                    if tok.chars().all(|c| c.is_ascii_digit()) {
-                        all_uids.push(tok.to_string());
+    let inbox_limit = limit.clamp(1, 200);
+    let aux_limit = limit.clamp(1, 30);
+    let draft_limit = limit.clamp(1, 25);
+
+    let folder_groups: Vec<(&str, &str, Vec<String>, usize)> = vec![
+        ("inbox", "", vec!["INBOX".to_string()], inbox_limit),
+        ("sent", "sent:", sent_candidates, aux_limit),
+        ("draft", "draft:", draft_candidates, draft_limit),
+        ("archive", "archive:", archive_candidates, aux_limit),
+    ];
+
+    let mut out = Vec::new();
+    let mut remaining_unsynced = 0usize;
+    let mut cmd_seq = 10usize;
+
+    for (triage_key, uid_prefix, candidates, per_limit) in folder_groups {
+        let mut selected_ok = false;
+        let mut exists = 0usize;
+
+        for box_name in candidates {
+            cmd_seq += 1;
+            let sel_tag = format!("S{cmd_seq}");
+            let esc_box = box_name.replace('\\', "\\\\").replace('"', "\\\"");
+            let sel_cmd = if box_name.eq_ignore_ascii_case("INBOX") {
+                "SELECT INBOX".to_string()
+            } else {
+                format!("SELECT \"{esc_box}\"")
+            };
+            if let Ok(sel_lines) = imap_send_cmd(&mut reader, &sel_tag, &sel_cmd) {
+                for l in sel_lines {
+                    if l.ends_with("EXISTS") {
+                        let parts: Vec<&str> = l.split_whitespace().collect();
+                        if parts.len() >= 2 {
+                            exists = parts[1].parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                selected_ok = true;
+                break;
+            }
+        }
+
+        if !selected_ok || exists == 0 {
+            continue;
+        }
+
+        cmd_seq += 1;
+        let search_tag = format!("U{cmd_seq}");
+        let mut all_uids: Vec<String> = Vec::new();
+        if let Ok(search_lines) = imap_send_cmd(&mut reader, &search_tag, "UID SEARCH ALL") {
+            for line in search_lines {
+                if let Some(rest) = line.strip_prefix("* SEARCH") {
+                    for tok in rest.split_whitespace() {
+                        if tok.chars().all(|c| c.is_ascii_digit()) {
+                            all_uids.push(tok.to_string());
+                        }
                     }
                 }
             }
         }
-    }
 
-    let mut unsynced_uids: Vec<String> = all_uids
-        .into_iter()
-        .rev()
-        .filter(|uid| !existing_uids.contains(uid))
-        .collect();
+        let mut unsynced_uids: Vec<(String, String)> = all_uids
+            .into_iter()
+            .rev()
+            .filter_map(|raw_uid| {
+                let full_uid = if uid_prefix.is_empty() {
+                    raw_uid.clone()
+                } else {
+                    format!("{uid_prefix}{raw_uid}")
+                };
+                if existing_uids.contains(&full_uid) {
+                    None
+                } else {
+                    Some((raw_uid, full_uid))
+                }
+            })
+            .collect();
 
-    if unsynced_uids.is_empty() {
-        let _ = imap_send_cmd(&mut reader, "A99", "LOGOUT");
-        return Ok(FetchBatchResult {
-            messages: Vec::new(),
-            remaining_unsynced: 0,
-        });
-    }
-
-    let take_count = limit.clamp(1, 200);
-    let total_unsynced = unsynced_uids.len();
-    let remaining_unsynced = total_unsynced.saturating_sub(take_count);
-    unsynced_uids.truncate(take_count);
-
-    let mut out = Vec::new();
-    for (idx, target_uid) in unsynced_uids.into_iter().enumerate() {
-        let tag = format!("F{idx}");
-        let cmd = format!("UID FETCH {target_uid} (UID BODY.PEEK[])");
-        let full = format!("{tag} {cmd}\r\n");
-        reader
-            .get_mut()
-            .write_all(full.as_bytes())
-            .map_err(|e| e.to_string())?;
-        reader.get_mut().flush().ok();
-
-        let mut first_line = String::new();
-        reader.read_line(&mut first_line).map_err(|e| e.to_string())?;
-        if first_line.starts_with(&tag) {
+        if unsynced_uids.is_empty() {
             continue;
         }
 
-        let mut uid = target_uid.clone();
-        if let Some(u_idx) = first_line.find("UID ") {
-            let parsed_uid: String = first_line[u_idx + 4..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            if !parsed_uid.is_empty() {
-                uid = parsed_uid;
+        let total_unsynced = unsynced_uids.len();
+        remaining_unsynced += total_unsynced.saturating_sub(per_limit);
+        unsynced_uids.truncate(per_limit);
+
+        for (raw_uid, full_uid) in unsynced_uids {
+            cmd_seq += 1;
+            let tag = format!("F{cmd_seq}");
+            let cmd = format!("UID FETCH {raw_uid} (UID BODY.PEEK[])");
+            let full = format!("{tag} {cmd}\r\n");
+            reader
+                .get_mut()
+                .write_all(full.as_bytes())
+                .map_err(|e| e.to_string())?;
+            reader.get_mut().flush().ok();
+
+            let mut first_line = String::new();
+            reader.read_line(&mut first_line).map_err(|e| e.to_string())?;
+            if first_line.starts_with(&tag) {
+                continue;
             }
-        }
 
-        let literal_len = first_line
-            .trim_end()
-            .rsplit_once('{')
-            .and_then(|(_, r)| r.strip_suffix('}'))
-            .and_then(|n| n.parse::<usize>().ok())
-            .unwrap_or(0);
-
-        if literal_len > 0 {
-            let mut raw_buf = vec![0u8; literal_len];
-            use std::io::Read;
-            if reader.read_exact(&mut raw_buf).is_ok() {
-                if let Ok(parsed) = parse_mime_message(&uid, &raw_buf) {
-                    out.push(parsed);
+            let mut eff_uid = full_uid.clone();
+            if let Some(u_idx) = first_line.find("UID ") {
+                let parsed_uid: String = first_line[u_idx + 4..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if !parsed_uid.is_empty() {
+                    eff_uid = if uid_prefix.is_empty() {
+                        parsed_uid
+                    } else {
+                        format!("{uid_prefix}{parsed_uid}")
+                    };
                 }
             }
-        }
 
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                break;
+            let literal_len = first_line
+                .trim_end()
+                .rsplit_once('{')
+                .and_then(|(_, r)| r.strip_suffix('}'))
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0);
+
+            if literal_len > 0 {
+                let mut raw_buf = vec![0u8; literal_len];
+                use std::io::Read;
+                if reader.read_exact(&mut raw_buf).is_ok() {
+                    if let Ok(mut parsed) = parse_mime_message(&eff_uid, &raw_buf) {
+                        parsed.triage_folder = triage_key.to_string();
+                        out.push(parsed);
+                    }
+                }
             }
-            if line.starts_with(&tag) {
-                break;
+
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line.starts_with(&tag) {
+                    break;
+                }
             }
         }
     }
@@ -1958,6 +2078,7 @@ fn parse_mime_message(uid: &str, raw_bytes: &[u8]) -> Result<ParsedNaverMessage,
 
     Ok(ParsedNaverMessage {
         uid: uid.to_string(),
+        triage_folder: "inbox".to_string(),
         subject: if subject.trim().is_empty() {
             "(No Subject)".to_string()
         } else {

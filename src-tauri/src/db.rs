@@ -84,6 +84,14 @@ pub struct UnifiedMessageRecord {
     pub to_recipients: String,
     #[serde(default)]
     pub cc_recipients: String,
+    #[serde(default)]
+    pub rfc_message_id: String,
+    #[serde(default)]
+    pub in_reply_to: String,
+    #[serde(default)]
+    pub references_header: String,
+    #[serde(default)]
+    pub conversation_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -437,6 +445,54 @@ pub fn init_collab_db(db_path: &Path, default_intake_base: &Path) -> Result<(), 
         [],
     );
     let _ = conn.execute(
+        "ALTER TABLE unified_messages ADD COLUMN rfc_message_id TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE unified_messages ADD COLUMN in_reply_to TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE unified_messages ADD COLUMN references_header TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE unified_messages ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE unified_messages ADD COLUMN normalized_subject TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    // Backfill normalized_subject once for existing rows so thread lookup is O(log N) via index
+    {
+        let mut to_fill: Vec<(String, String)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, subject FROM unified_messages WHERE deleted_at IS NULL AND normalized_subject = '' AND subject != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for item in rows.flatten() {
+                    to_fill.push(item);
+                }
+            }
+        }
+        if !to_fill.is_empty() {
+            if let Ok(tx) = conn.unchecked_transaction() {
+                if let Ok(mut ustmt) =
+                    tx.prepare("UPDATE unified_messages SET normalized_subject = ?2 WHERE id = ?1")
+                {
+                    for (id, subj) in to_fill {
+                        let norm = normalize_thread_subject(&subj);
+                        let _ = ustmt.execute(params![id, norm]);
+                    }
+                }
+                let _ = tx.commit();
+            }
+        }
+    }
+    let _ = conn.execute(
         "ALTER TABLE contacts ADD COLUMN photo_data_url TEXT NOT NULL DEFAULT ''",
         [],
     );
@@ -456,7 +512,19 @@ pub fn init_collab_db(db_path: &Path, default_intake_base: &Path) -> Result<(), 
            WHERE deleted_at IS NULL;
          CREATE INDEX IF NOT EXISTS idx_messages_folder_unread
            ON unified_messages(triage_folder, is_unread)
-           WHERE deleted_at IS NULL;",
+           WHERE deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS idx_messages_norm_subject
+           ON unified_messages(normalized_subject, received_at ASC)
+           WHERE deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS idx_messages_conversation_id
+           ON unified_messages(conversation_id, received_at ASC)
+           WHERE deleted_at IS NULL AND conversation_id != '';
+         CREATE INDEX IF NOT EXISTS idx_messages_rfc_id
+           ON unified_messages(rfc_message_id)
+           WHERE deleted_at IS NULL AND rfc_message_id != '';
+         CREATE INDEX IF NOT EXISTS idx_messages_in_reply_to
+           ON unified_messages(in_reply_to)
+           WHERE deleted_at IS NULL AND in_reply_to != '';",
     );
     let _ = conn.execute(
         "ALTER TABLE unified_messages ADD COLUMN triage_folder TEXT NOT NULL DEFAULT 'inbox'",
@@ -1021,7 +1089,11 @@ pub fn get_message_by_id(
                     COALESCE(m.has_list_unsubscribe, 0),
                     COALESCE(m.is_auto_submitted, 0),
                     COALESCE(m.to_recipients, ''),
-                    COALESCE(m.cc_recipients, '')
+                    COALESCE(m.cc_recipients, ''),
+                    COALESCE(m.rfc_message_id, ''),
+                    COALESCE(m.in_reply_to, ''),
+                    COALESCE(m.references_header, ''),
+                    COALESCE(m.conversation_id, '')
              FROM unified_messages m
              WHERE m.id = ?1 AND m.deleted_at IS NULL
              LIMIT 1",
@@ -1059,6 +1131,10 @@ pub fn get_message_by_id(
                 is_auto_submitted: r.get::<_, i64>(21)? != 0,
                 to_recipients: r.get(22)?,
                 cc_recipients: r.get(23)?,
+                rfc_message_id: r.get(24)?,
+                in_reply_to: r.get(25)?,
+                references_header: r.get(26)?,
+                conversation_id: r.get(27)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1340,6 +1416,10 @@ pub fn list_messages(
                 is_auto_submitted: r.get::<_, i64>(18)? != 0,
                 to_recipients: r.get(19)?,
                 cc_recipients: r.get(20)?,
+                rfc_message_id: String::new(),
+                in_reply_to: String::new(),
+                references_header: String::new(),
+                conversation_id: String::new(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -2992,18 +3072,21 @@ pub fn insert_message(db_path: &Path, msg: &UnifiedMessageRecord) -> Result<bool
     } else {
         msg.triage_folder.trim()
     };
+    let norm_subj = normalize_thread_subject(&msg.subject);
     conn.execute(
         "INSERT INTO unified_messages (
             id, provider, account_id, external_id, kind, sender_name, sender_address, sender_org,
             subject, snippet, body_text, body_html, received_at, is_unread, deep_link_url,
             attachments_json, triage_folder, updated_at, has_list_unsubscribe, is_auto_submitted,
-            to_recipients, cc_recipients
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+            to_recipients, cc_recipients, rfc_message_id, in_reply_to, references_header, conversation_id,
+            normalized_subject
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
         ON CONFLICT(id) DO UPDATE SET
             sender_name = excluded.sender_name,
             sender_address = excluded.sender_address,
             sender_org = excluded.sender_org,
             subject = excluded.subject,
+            normalized_subject = excluded.normalized_subject,
             snippet = excluded.snippet,
             body_text = excluded.body_text,
             body_html = excluded.body_html,
@@ -3013,6 +3096,10 @@ pub fn insert_message(db_path: &Path, msg: &UnifiedMessageRecord) -> Result<bool
             is_auto_submitted = CASE WHEN excluded.is_auto_submitted != 0 THEN 1 ELSE unified_messages.is_auto_submitted END,
             to_recipients = CASE WHEN excluded.to_recipients != '' THEN excluded.to_recipients ELSE unified_messages.to_recipients END,
             cc_recipients = CASE WHEN excluded.cc_recipients != '' THEN excluded.cc_recipients ELSE unified_messages.cc_recipients END,
+            rfc_message_id = CASE WHEN excluded.rfc_message_id != '' THEN excluded.rfc_message_id ELSE unified_messages.rfc_message_id END,
+            in_reply_to = CASE WHEN excluded.in_reply_to != '' THEN excluded.in_reply_to ELSE unified_messages.in_reply_to END,
+            references_header = CASE WHEN excluded.references_header != '' THEN excluded.references_header ELSE unified_messages.references_header END,
+            conversation_id = CASE WHEN excluded.conversation_id != '' THEN excluded.conversation_id ELSE unified_messages.conversation_id END,
             updated_at = excluded.updated_at",
         params![
             msg.id,
@@ -3036,7 +3123,12 @@ pub fn insert_message(db_path: &Path, msg: &UnifiedMessageRecord) -> Result<bool
             if msg.has_list_unsubscribe { 1 } else { 0 },
             if msg.is_auto_submitted { 1 } else { 0 },
             msg.to_recipients,
-            msg.cc_recipients
+            msg.cc_recipients,
+            msg.rfc_message_id,
+            msg.in_reply_to,
+            msg.references_header,
+            msg.conversation_id,
+            norm_subj
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -4247,4 +4339,332 @@ pub fn delete_contact_folder(
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(affected_contacts)
+}
+
+pub fn list_outlook_messages_with_unresolved_cid(
+    db_path: &Path,
+    account_id: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
+    let conn = open_wal_connection(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, external_id
+             FROM unified_messages
+             WHERE provider = 'outlook-local'
+               AND account_id = ?1
+               AND deleted_at IS NULL
+               AND external_id != ''
+               AND instr(lower(COALESCE(body_html, '')), 'cid:') > 0
+             ORDER BY received_at DESC
+             LIMIT ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![account_id, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for item in rows.flatten() {
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn update_message_body_html(
+    db_path: &Path,
+    message_id: &str,
+    body_html: &str,
+) -> Result<(), String> {
+    let conn = open_wal_connection(db_path)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE unified_messages SET body_html = ?2, updated_at = ?3 WHERE id = ?1",
+        params![message_id, body_html, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn normalize_thread_subject(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        let trimmed = s.trim_start();
+        let lower = trimmed.to_lowercase();
+        let mut stripped = None;
+
+        // Strip common external-mail banner tags like [External], [외부], [EXT]
+        if lower.starts_with("[external]") {
+            stripped = Some(&trimmed[10..]);
+        } else if lower.starts_with("[ext]") {
+            stripped = Some(&trimmed[5..]);
+        } else if trimmed.starts_with("[외부]") {
+            stripped = Some(&trimmed["[외부]".len()..]);
+        } else if trimmed.starts_with("[외부메일]") {
+            stripped = Some(&trimmed["[외부메일]".len()..]);
+        } else if let Some(rest) = strip_reply_or_fwd_prefix(trimmed) {
+            stripped = Some(rest);
+        }
+
+        if let Some(next) = stripped {
+            s = next.trim_start().to_string();
+        } else {
+            break;
+        }
+    }
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn strip_reply_or_fwd_prefix(s: &str) -> Option<&str> {
+    let lower = s.to_lowercase();
+    for kw in [
+        "re", "fw", "fwd", "aw", "sv", "antw",
+        "회신", "답장", "전달", "回复", "转发", "返信", "転送",
+    ] {
+        if lower.starts_with(kw) {
+            let char_count = kw.chars().count();
+            let kw_end = s
+                .char_indices()
+                .nth(char_count)
+                .map(|(idx, _)| idx)
+                .unwrap_or(s.len());
+            let rest = &s[kw_end..];
+            let rest_trimmed = rest.trim_start();
+            // Direct colon: "Re:", "Re :", "회신：", etc.
+            if let Some(after) = rest_trimmed.strip_prefix(':').or_else(|| rest_trimmed.strip_prefix('：')) {
+                return Some(after);
+            }
+            // Numbered prefix: "Re[2]:", "Fw(3) :"
+            if rest_trimmed.starts_with('[') || rest_trimmed.starts_with('(') {
+                if let Some(colon_idx) = rest_trimmed.find(':').or_else(|| rest_trimmed.find('：')) {
+                    if colon_idx <= 8 {
+                        let after = colon_idx
+                            + rest_trimmed[colon_idx..]
+                                .chars()
+                                .next()
+                                .map(|c| c.len_utf8())
+                                .unwrap_or(1);
+                        return Some(&rest_trimmed[after..]);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_rfc_tokens(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let clean = part.trim().trim_matches(|c| c == '<' || c == '>').to_lowercase();
+        if !clean.is_empty() && clean.contains('@') {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+fn map_lightweight_thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UnifiedMessageRecord> {
+    let att_str: String = r.get(13)?;
+    let attachments: Vec<AttachmentMeta> = if att_str.len() <= 2 {
+        Vec::new()
+    } else {
+        serde_json::from_str(&att_str).unwrap_or_default()
+    };
+    let tags_str: String = r.get(16)?;
+    let tags: Vec<String> = if tags_str.len() <= 2 {
+        Vec::new()
+    } else {
+        serde_json::from_str(&tags_str).unwrap_or_default()
+    };
+    Ok(UnifiedMessageRecord {
+        id: r.get(0)?,
+        provider: r.get(1)?,
+        account_id: r.get(2)?,
+        external_id: r.get(3)?,
+        kind: r.get(4)?,
+        sender_name: r.get(5)?,
+        sender_address: r.get(6)?,
+        sender_org: r.get(7)?,
+        subject: r.get(8)?,
+        snippet: r.get(9)?,
+        body_text: String::new(),
+        body_html: String::new(),
+        received_at: r.get(10)?,
+        is_unread: r.get::<_, i64>(11)? != 0,
+        is_starred: r.get::<_, i64>(15)? != 0,
+        tags,
+        deep_link_url: r.get(12)?,
+        attachments,
+        intake_count: 0,
+        triage_folder: r.get(14)?,
+        has_list_unsubscribe: r.get::<_, i64>(17)? != 0,
+        is_auto_submitted: r.get::<_, i64>(18)? != 0,
+        to_recipients: r.get(19)?,
+        cc_recipients: r.get(20)?,
+        rfc_message_id: r.get(21)?,
+        in_reply_to: r.get(22)?,
+        references_header: r.get(23)?,
+        conversation_id: r.get(24)?,
+    })
+}
+
+pub fn list_thread_messages(
+    db_path: &Path,
+    message_id: &str,
+) -> Result<Vec<UnifiedMessageRecord>, String> {
+    let guard = open_persistent_read_connection(db_path)?;
+    let conn = &guard
+        .as_ref()
+        .ok_or_else(|| "Read DB connection unavailable".to_string())?
+        .1;
+
+    const LIGHT_COLS: &str = "id, provider, account_id, external_id, kind,
+        sender_name, sender_address, sender_org, subject, snippet,
+        received_at, is_unread, deep_link_url, attachments_json,
+        COALESCE(triage_folder, 'inbox'), COALESCE(is_starred, 0),
+        COALESCE(tags_json, '[]'), COALESCE(has_list_unsubscribe, 0),
+        COALESCE(is_auto_submitted, 0), COALESCE(to_recipients, ''),
+        COALESCE(cc_recipients, ''), COALESCE(rfc_message_id, ''),
+        COALESCE(in_reply_to, ''), COALESCE(references_header, ''),
+        COALESCE(conversation_id, '')";
+
+    // Fetch lightweight seed row (no body_html / body_text read!)
+    let seed_sql = format!(
+        "SELECT {LIGHT_COLS} FROM unified_messages WHERE id = ?1 AND deleted_at IS NULL LIMIT 1"
+    );
+    let seed = conn
+        .prepare_cached(&seed_sql)
+        .map_err(|e| e.to_string())?
+        .query_row(params![message_id], map_lightweight_thread_row)
+        .ok();
+
+    let Some(seed) = seed else {
+        return Ok(Vec::new());
+    };
+
+    let seed_norm_subj = normalize_thread_subject(&seed.subject);
+    let usable_subj = !seed_norm_subj.is_empty()
+        && seed_norm_subj != "(no subject)"
+        && seed_norm_subj != "no subject"
+        && seed_norm_subj != "(제목 없음)"
+        && seed_norm_subj != "제목 없음";
+    let seed_conv = seed.conversation_id.trim().to_string();
+    let include_trash_spam = matches!(seed.triage_folder.as_str(), "trash" | "spam");
+
+    let mut by_id: std::collections::HashMap<String, UnifiedMessageRecord> =
+        std::collections::HashMap::new();
+    let mut known_rfc_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    fn absorb_rec(
+        rec: UnifiedMessageRecord,
+        include_trash_spam: bool,
+        by_id: &mut std::collections::HashMap<String, UnifiedMessageRecord>,
+        known_rfc_ids: &mut std::collections::HashSet<String>,
+    ) {
+        if !include_trash_spam && matches!(rec.triage_folder.as_str(), "trash" | "spam") {
+            return;
+        }
+        for tok in extract_rfc_tokens(&rec.rfc_message_id)
+            .into_iter()
+            .chain(extract_rfc_tokens(&rec.in_reply_to))
+            .chain(extract_rfc_tokens(&rec.references_header))
+        {
+            known_rfc_ids.insert(tok);
+        }
+        by_id.entry(rec.id.clone()).or_insert(rec);
+    }
+
+    absorb_rec(seed, include_trash_spam, &mut by_id, &mut known_rfc_ids);
+
+    // 1) Indexed lookup by conversation_id (O(log N))
+    if !seed_conv.is_empty() {
+        let sql = format!(
+            "SELECT {LIGHT_COLS} FROM unified_messages
+             WHERE deleted_at IS NULL AND conversation_id = ?1
+             ORDER BY received_at ASC
+             LIMIT 100"
+        );
+        if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+            if let Ok(rows) = stmt.query_map(params![seed_conv], map_lightweight_thread_row) {
+                for rec in rows.flatten() {
+                    absorb_rec(rec, include_trash_spam, &mut by_id, &mut known_rfc_ids);
+                }
+            }
+        }
+    }
+
+    // 2) Indexed lookup by normalized_subject (O(log N))
+    if usable_subj {
+        let sql = format!(
+            "SELECT {LIGHT_COLS} FROM unified_messages
+             WHERE deleted_at IS NULL AND normalized_subject = ?1
+             ORDER BY received_at ASC
+             LIMIT 100"
+        );
+        if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+            if let Ok(rows) = stmt.query_map(params![seed_norm_subj], map_lightweight_thread_row) {
+                for rec in rows.flatten() {
+                    absorb_rec(rec, include_trash_spam, &mut by_id, &mut known_rfc_ids);
+                }
+            }
+        }
+    }
+
+    // 3) Indexed 2-hop lookup by rfc_message_id / in_reply_to (O(log N) per token, no full scan!)
+    if !known_rfc_ids.is_empty() && by_id.len() < 100 {
+        let mut queried_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let sql_rfc = format!(
+            "SELECT {LIGHT_COLS} FROM unified_messages
+             WHERE deleted_at IS NULL AND (rfc_message_id = ?1 OR rfc_message_id = ?2)
+             LIMIT 20"
+        );
+        let sql_irt = format!(
+            "SELECT {LIGHT_COLS} FROM unified_messages
+             WHERE deleted_at IS NULL AND (in_reply_to = ?1 OR in_reply_to = ?2)
+             LIMIT 20"
+        );
+        for _ in 0..2 {
+            let pending: Vec<String> = known_rfc_ids
+                .iter()
+                .filter(|t| !queried_tokens.contains(*t))
+                .take(16)
+                .cloned()
+                .collect();
+            if pending.is_empty() || by_id.len() >= 100 {
+                break;
+            }
+            for tok in pending {
+                queried_tokens.insert(tok.clone());
+                let bracketed = format!("<{tok}>");
+                if let Ok(mut stmt) = conn.prepare_cached(&sql_rfc) {
+                    if let Ok(rows) =
+                        stmt.query_map(params![tok, bracketed], map_lightweight_thread_row)
+                    {
+                        for rec in rows.flatten() {
+                            absorb_rec(rec, include_trash_spam, &mut by_id, &mut known_rfc_ids);
+                        }
+                    }
+                }
+                if let Ok(mut stmt) = conn.prepare_cached(&sql_irt) {
+                    if let Ok(rows) =
+                        stmt.query_map(params![tok, bracketed], map_lightweight_thread_row)
+                    {
+                        for rec in rows.flatten() {
+                            absorb_rec(rec, include_trash_spam, &mut by_id, &mut known_rfc_ids);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut result: Vec<UnifiedMessageRecord> = by_id.into_values().collect();
+    result.sort_by(|a, b| a.received_at.cmp(&b.received_at));
+    result.truncate(100);
+    Ok(result)
 }

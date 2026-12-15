@@ -97,6 +97,12 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     });
   }
 
+  async listThreadMessages(messageId: string): Promise<UnifiedMessage[]> {
+    return await invoke<UnifiedMessage[]>("hub_list_thread_messages", {
+      messageId,
+    });
+  }
+
   async getFolderCounts(): Promise<FolderCounts> {
     return await invoke<FolderCounts>("hub_get_folder_counts");
   }
@@ -834,6 +840,46 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     const unlisten = await listen<{ folderId?: string; seedMessageId?: string | null }>(
       "marhhub:mail-rules-navigate",
       (ev) => handler(ev.payload || {})
+    );
+    return unlisten;
+  }
+
+  async openThreadFlowWindow(messageId: string, titleHint?: string): Promise<boolean> {
+    await invoke<string>("hub_open_thread_flow_window", {
+      messageId,
+      titleHint: titleHint ?? null,
+    });
+    return true;
+  }
+
+  async onThreadFlowNavigateEvent(
+    handler: (payload: { messageId?: string }) => void
+  ): Promise<() => void> {
+    const unlisten = await listen<{ messageId?: string }>(
+      "marhhub:thread-flow-navigate",
+      (ev) => handler(ev.payload || {})
+    );
+    return unlisten;
+  }
+
+  async emitThreadFlowSelectMessage(messageId: string, folderId: string): Promise<void> {
+    try {
+      await invoke("hub_emit_thread_flow_select_message", { messageId, folderId });
+    } catch {
+      // ignore
+    }
+  }
+
+  async onThreadFlowSelectMessageEvent(
+    handler: (payload: { messageId: string; folderId: string }) => void
+  ): Promise<() => void> {
+    const unlisten = await listen<{ messageId: string; folderId: string }>(
+      "marhhub:thread-flow-select",
+      (ev) => {
+        if (ev.payload?.messageId) {
+          handler(ev.payload);
+        }
+      }
     );
     return unlisten;
   }

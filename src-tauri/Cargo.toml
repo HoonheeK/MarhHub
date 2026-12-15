@@ -1,6 +1,6 @@
 [package]
 name = "marhhub"
-version = "0.3.0"
+version = "0.4.3"
 description = "MarhHub — Multi-Ecosystem Collaboration & Attachment Provenance Hub"
 authors = ["Marhsoft"]
 edition = "2021"
@@ -32,6 +32,14 @@ sha2 = "0.10"
 machine-uid = "0.6.0"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip", "deflate"] }
 naver-mail-caldav = { path = "../crates/naver-mail-caldav" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 
 [profile.dev]
 opt-level = 0

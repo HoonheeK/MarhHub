@@ -905,6 +905,12 @@ async fn hub_sync_outlook_local(
             .take(180)
             .collect();
 
+        let triage_folder = if m.triage_folder.trim().is_empty() {
+            "inbox".to_string()
+        } else {
+            m.triage_folder.trim().to_lowercase()
+        };
+
         let msg = UnifiedMessageRecord {
             id: format!("mail-{}-{}", account_id, uid_safe),
             provider: "outlook-local".to_string(),
@@ -925,14 +931,41 @@ async fn hub_sync_outlook_local(
             deep_link_url: String::new(),
             attachments: att_metas,
             intake_count: 0,
-            triage_folder: "inbox".to_string(),
+            triage_folder,
             has_list_unsubscribe: false,
             is_auto_submitted: false,
             to_recipients: m.to_recipients,
             cc_recipients: m.cc_recipients,
+            rfc_message_id: m.rfc_message_id,
+            in_reply_to: m.in_reply_to,
+            references_header: m.references,
+            conversation_id: m.conversation_id,
         };
         if db::insert_message(&db, &msg)? {
             new_count += 1;
+        }
+    }
+
+    // Automatically repair existing Outlook Local messages whose body_html still contains unresolved cid: images
+    if let Ok(broken_rows) = db::list_outlook_messages_with_unresolved_cid(&db, &account_id, 40) {
+        if !broken_rows.is_empty() {
+            let repair_inputs: Vec<outlook_local::OutlookRepairInput> = broken_rows
+                .into_iter()
+                .map(|(message_id, entry_id)| outlook_local::OutlookRepairInput {
+                    message_id,
+                    entry_id,
+                })
+                .collect();
+            let repaired = tauri::async_runtime::spawn_blocking(move || {
+                outlook_local::repair_inline_images(&repair_inputs)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+            for rep in repaired {
+                let _ = db::update_message_body_html(&db, &rep.message_id, &rep.body_html);
+            }
         }
     }
 
@@ -1041,6 +1074,9 @@ async fn hub_sync_naver_imap(
             || m.subject.contains("[MarhHub Chat]");
 
         if is_chat_mail {
+            if m.triage_folder != "inbox" {
+                continue;
+            }
             let room_id = if let Some(existing_rid) = matched_chat_room {
                 existing_rid
             } else if let Some(explicit_rid) = m.marhhub_room_id.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -1113,13 +1149,25 @@ async fn hub_sync_naver_imap(
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| "Mail".to_string());
 
+        let triage_folder = if m.triage_folder.trim().is_empty() {
+            "inbox".to_string()
+        } else {
+            m.triage_folder.trim().to_lowercase()
+        };
+        let is_sent_or_draft = matches!(triage_folder.as_str(), "sent" | "draft");
+        let display_sender_name = if is_sent_or_draft && !m.to_recipients.trim().is_empty() {
+            format!("To: {}", m.to_recipients.trim())
+        } else {
+            m.sender_name
+        };
+
         let msg = UnifiedMessageRecord {
             id: format!("mail-{}-{}", account_id, uid_safe),
             provider: eff_provider.clone(),
             account_id: account_id.clone(),
             external_id: m.uid.clone(),
             kind: "email".to_string(),
-            sender_name: m.sender_name,
+            sender_name: display_sender_name,
             sender_address: m.sender_address,
             sender_org: sender_domain,
             subject: m.subject,
@@ -1127,17 +1175,21 @@ async fn hub_sync_naver_imap(
             body_text: m.body_text,
             body_html: m.body_html,
             received_at: m.received_at,
-            is_unread: true,
+            is_unread: !is_sent_or_draft,
             is_starred: false,
             tags: Vec::new(),
             deep_link_url: webmail_url.to_string(),
             attachments: att_metas,
             intake_count: 0,
-            triage_folder: "inbox".to_string(),
+            triage_folder,
             has_list_unsubscribe: m.has_list_unsubscribe,
             is_auto_submitted: m.is_auto_submitted,
             to_recipients: m.to_recipients,
             cc_recipients: m.cc_recipients,
+            rfc_message_id: m.message_id.unwrap_or_default(),
+            in_reply_to: m.in_reply_to.unwrap_or_default(),
+            references_header: m.references.unwrap_or_default(),
+            conversation_id: String::new(),
         };
         if db::insert_message(&db, &msg)? {
             new_count += 1;
@@ -1181,6 +1233,17 @@ async fn hub_get_message_by_id(
 ) -> Result<Option<UnifiedMessageRecord>, String> {
     let db = collab_db_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || db::get_message_by_id(&db, &message_id))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn hub_list_thread_messages(
+    app: AppHandle,
+    message_id: String,
+) -> Result<Vec<UnifiedMessageRecord>, String> {
+    let db = collab_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || db::list_thread_messages(&db, &message_id))
         .await
         .map_err(|e| format!("Task join error: {e}"))?
 }
@@ -1456,6 +1519,71 @@ fn hub_emit_mail_rules_updated(app: AppHandle, mail_changed: Option<bool>) -> Re
 }
 
 #[tauri::command]
+async fn hub_open_thread_flow_window(
+    app: AppHandle,
+    message_id: String,
+    title_hint: Option<String>,
+) -> Result<String, String> {
+    let mid = message_id.trim().to_string();
+    if mid.is_empty() {
+        return Err("Message ID is required.".to_string());
+    }
+
+    if let Some(existing) = app.get_webview_window("thread-flow") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let _ = existing.emit(
+            "marhhub:thread-flow-navigate",
+            serde_json::json!({ "messageId": mid }),
+        );
+        return Ok("thread-flow".to_string());
+    }
+
+    let enc_mid = percent_encode_query(&mid);
+    let url = format!("index.html?window=thread-flow&msgId={enc_mid}");
+    let title = title_hint
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("Thread Flow: {s} — MarhHub"))
+        .unwrap_or_else(|| "Thread Flow — MarhHub".to_string());
+
+    WebviewWindowBuilder::new(&app, "thread-flow", WebviewUrl::App(PathBuf::from(url)))
+        .title(&title)
+        .inner_size(1140.0, 760.0)
+        .min_inner_size(820.0, 520.0)
+        .decorations(false)
+        .center()
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Failed to open Thread Flow window: {e}"))?;
+
+    Ok("thread-flow".to_string())
+}
+
+#[tauri::command]
+fn hub_emit_thread_flow_select_message(
+    app: AppHandle,
+    message_id: String,
+    folder_id: String,
+) -> Result<(), String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    let _ = app.emit_to(
+        "main",
+        "marhhub:thread-flow-select",
+        serde_json::json!({
+            "messageId": message_id,
+            "folderId": folder_id,
+        }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 fn hub_save_draft(
     app: AppHandle,
     draft_id: Option<String>,
@@ -1537,6 +1665,10 @@ fn hub_save_draft(
         is_auto_submitted: false,
         to_recipients: to_summary,
         cc_recipients: cc.join(", "),
+        rfc_message_id: String::new(),
+        in_reply_to: String::new(),
+        references_header: String::new(),
+        conversation_id: String::new(),
     };
     db::insert_message(&db, &draft_record)?;
     let _ = app.emit_to("main", "marhhub:mail-sent", ());
@@ -1743,6 +1875,10 @@ async fn hub_send_smtp_mail(
             is_auto_submitted: false,
             to_recipients: to_summary,
             cc_recipients: cc.join(", "),
+            rfc_message_id: String::new(),
+            in_reply_to: String::new(),
+            references_header: String::new(),
+            conversation_id: String::new(),
         };
         let _ = db::insert_message(&db, &sent_record);
 
@@ -3720,6 +3856,8 @@ pub fn run() {
             hub_emit_triage_lab_updated,
             hub_open_mail_rules_window,
             hub_emit_mail_rules_updated,
+            hub_open_thread_flow_window,
+            hub_emit_thread_flow_select_message,
             hub_save_draft,
             hub_send_smtp_mail,
             hub_export_message_eml,
@@ -3752,6 +3890,7 @@ pub fn run() {
             hub_cleanup_mail_storage,
             hub_prune_old_mail_cache,
             hub_insert_message,
+            hub_list_thread_messages,
             hub_execute_intake,
             hub_list_intake_records,
             hub_lookup_file_provenance,
