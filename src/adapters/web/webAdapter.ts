@@ -14,6 +14,7 @@ import type {
   ContactExtractResult,
   ContactFolderRecord,
   ContactRecord,
+  EmailMemoRecord,
   FileIntakeRecord,
   FolderCounts,
   IntakeRequest,
@@ -257,6 +258,62 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     });
     matched.sort((a, b) => (Date.parse(a.receivedAt) || 0) - (Date.parse(b.receivedAt) || 0));
     return matched;
+  }
+
+  async listEmailMemos(messageId?: string, query?: string): Promise<EmailMemoRecord[]> {
+    try {
+      const raw = localStorage.getItem("marhhub_web_email_memos_v1");
+      const all: EmailMemoRecord[] = raw ? JSON.parse(raw) : [];
+      let list = all;
+      if (messageId) {
+        list = list.filter((m) => m.messageId === messageId);
+      } else if (query && query.trim()) {
+        const q = query.trim().toLowerCase();
+        list = list.filter((m) =>
+          `${m.content} ${m.messageSubject} ${m.messageSenderName} ${m.messageSenderAddress}`
+            .toLowerCase()
+            .includes(q)
+        );
+      }
+      return list.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+    } catch {
+      return [];
+    }
+  }
+
+  async upsertEmailMemo(
+    messageId: string,
+    content: string,
+    memoId?: string | null
+  ): Promise<EmailMemoRecord> {
+    const state = this.loadState();
+    const msg = state.messages.find((m) => m.id === messageId);
+    const all = await this.listEmailMemos();
+    const nowIso = new Date().toISOString();
+    const id = memoId || `memo-${Date.now()}`;
+    const existing = all.find((x) => x.id === id);
+    const rec: EmailMemoRecord = {
+      id,
+      messageId,
+      content: content.trim(),
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+      messageSubject: msg?.subject || "(Deleted Email)",
+      messageSenderName: msg?.senderName || "",
+      messageSenderAddress: msg?.senderAddress || "",
+      messageReceivedAt: msg?.receivedAt || "",
+      messageTriageFolder: msg?.triageFolder || "inbox",
+      messageProvider: msg?.provider || "custom-mail",
+    };
+    const next = [rec, ...all.filter((x) => x.id !== id)];
+    localStorage.setItem("marhhub_web_email_memos_v1", JSON.stringify(next));
+    return rec;
+  }
+
+  async deleteEmailMemo(memoId: string): Promise<void> {
+    const all = await this.listEmailMemos();
+    const next = all.filter((x) => x.id !== memoId);
+    localStorage.setItem("marhhub_web_email_memos_v1", JSON.stringify(next));
   }
 
   async getFolderCounts(): Promise<FolderCounts> {
@@ -842,6 +899,48 @@ export class WebPlatformAdapter implements IPlatformAdapter {
 
   async revealInMhzipyOrExplorer(targetPath: string): Promise<string> {
     return `Web Mode: Selected path ${targetPath} (Connect Relay Server or open Desktop MHZipy)`;
+  }
+
+  async openInMhzipy(filePath: string): Promise<string> {
+    return `Web Mode: Open in MHZipy unavailable (${filePath})`;
+  }
+
+  async exportMessageMarkdown(
+    suggestedFileName: string,
+    markdownContent: string
+  ): Promise<string | null> {
+    const blob = new Blob([markdownContent], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = suggestedFileName.endsWith(".md") ? suggestedFileName : `${suggestedFileName}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return a.download;
+  }
+
+  async takePendingComposePayload() {
+    return null;
+  }
+
+  async pickComposeAttachments() {
+    return [];
+  }
+
+  async inspectLocalFiles() {
+    return [];
+  }
+
+  async startFileDrag(): Promise<boolean> {
+    return false;
+  }
+
+  async onWindowFileDropEvent(): Promise<() => void> {
+    return () => {};
+  }
+
+  async onRegisterProjectFolderEvent(): Promise<() => void> {
+    return () => {};
   }
 
   async openAttachment(attachment: AttachmentMeta): Promise<string> {

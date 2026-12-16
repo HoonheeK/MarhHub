@@ -16,6 +16,7 @@ import {
   Settings,
   ShieldCheck,
   Square,
+  StickyNote,
   Undo2,
   Users,
   X,
@@ -24,6 +25,7 @@ import { useHubStore } from "./core/useHubStore";
 import { getPlatformAdapter } from "./adapters";
 import { InboxIntakeView } from "./ui/InboxIntakeView";
 import { ChatHubView } from "./ui/ChatHubView";
+import { MemoHubView } from "./ui/MemoHubView";
 import { PeopleContactsView } from "./ui/PeopleContactsView";
 import { ProvenanceExplorerView } from "./ui/ProvenanceExplorerView";
 import { AccountSettingsModal } from "./ui/AccountSettingsModal";
@@ -35,7 +37,7 @@ import {
 } from "./ui/PreferencesWindow";
 import { MailComposeModal, type ComposeMode } from "./ui/MailComposeModal";
 import { StandaloneEmailViewerWindow } from "./ui/StandaloneEmailViewerWindow";
-import type { StorageLocationConfig, UnifiedMessage } from "./core/models";
+import type { LocalAttachmentInfo, StorageLocationConfig, UnifiedMessage } from "./core/models";
 import { FirstRunStorageSetupModal } from "./ui/StorageLocationPanel";
 import {
   AboutDialog,
@@ -80,6 +82,14 @@ export const App: React.FC = () => {
   const isThreadFlowWindow = urlParams.get("window") === "thread-flow";
   const threadFlowInitialMsgId = urlParams.get("msgId");
   const isSyncLogWindow = urlParams.get("window") === "sync-log";
+  const isMainWindow =
+    !isComposeWindow &&
+    !isViewerWindow &&
+    !isPreferencesWindow &&
+    !isTriageLabWindow &&
+    !isMailRulesWindow &&
+    !isThreadFlowWindow &&
+    !isSyncLogWindow;
   const composeMsgId = urlParams.get("msgId");
   const prefInitialSection = (urlParams.get("section") as PrefSection) || "general";
   const prefInitialSubTab = (urlParams.get("subtab") as EmailPrefSubTab) || "general";
@@ -96,6 +106,15 @@ export const App: React.FC = () => {
   const [activeComposeInitialTo, setActiveComposeInitialTo] = useState<string>(
     () => urlParams.get("to") || ""
   );
+  const [activeComposeInitialAttachments, setActiveComposeInitialAttachments] = useState<
+    LocalAttachmentInfo[]
+  >([]);
+  const [activeComposeInitialSubject, setActiveComposeInitialSubject] = useState<string>("");
+  const [activeComposeInitialBody, setActiveComposeInitialBody] = useState<string>("");
+  const [pendingRegisterProjectFolder, setPendingRegisterProjectFolder] = useState<{
+    folderPath: string;
+    suggestedName?: string | null;
+  } | null>(null);
   const [composeSessionKey, setComposeSessionKey] = useState(0);
   const [composeOpenActive, setComposeOpenActive] = useState(!isWarmCompose);
   const [standaloneOriginalMsg, setStandaloneOriginalMsg] = useState<UnifiedMessage | null>(null);
@@ -174,15 +193,25 @@ export const App: React.FC = () => {
   const adapter = getPlatformAdapter();
   const isDesktop = adapter.env === "tauri-windows";
 
+  // Listen for MHZipy "Register as MarhHub Project Folder" requests
+  useEffect(() => {
+    if (!isMainWindow) return;
+    let unlisten: (() => void) | null = null;
+    adapter
+      .onRegisterProjectFolderEvent((payload) => {
+        setPendingRegisterProjectFolder(payload);
+        setProjectModalOpen(true);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isMainWindow, adapter, setProjectModalOpen]);
+
   // Check first-run storage folder setup in Main Window (desktop)
-  const isMainWindow =
-    !isComposeWindow &&
-    !isViewerWindow &&
-    !isPreferencesWindow &&
-    !isTriageLabWindow &&
-    !isMailRulesWindow &&
-    !isThreadFlowWindow &&
-    !isSyncLogWindow;
 
   useEffect(() => {
     if (!isMainWindow || !initialized) return;
@@ -241,13 +270,19 @@ export const App: React.FC = () => {
       let active = true;
       const fastInit = async () => {
         try {
-          const [accs, msg] = await Promise.all([
+          const [accs, msg, pendingPayload] = await Promise.all([
             adapter.listAccounts(),
             composeMsgId ? adapter.getMessageById(composeMsgId) : Promise.resolve(null),
+            isComposeWindow ? adapter.takePendingComposePayload() : Promise.resolve(null),
           ]);
           if (!active) return;
           useHubStore.setState({ accounts: accs, initialized: true });
           setStandaloneOriginalMsg(msg);
+          if (pendingPayload) {
+            setActiveComposeInitialAttachments(pendingPayload.attachments || []);
+            setActiveComposeInitialSubject(pendingPayload.subject || "");
+            setActiveComposeInitialBody(pendingPayload.body || "");
+          }
           setStandaloneReady(true);
         } catch {
           if (active) {
@@ -304,24 +339,29 @@ export const App: React.FC = () => {
     let unlistenReset: (() => void) | null = null;
 
     adapter
-      .onComposeOpenEvent(async ({ mode, messageId, toEmails }) => {
-        const nextMode = (mode as ComposeMode) || "new";
-        setActiveComposeMode(nextMode);
-        setActiveComposeInitialTo(toEmails || "");
-        try {
-          const [accs, msg] = await Promise.all([
-            adapter.listAccounts(),
-            messageId ? adapter.getMessageById(messageId) : Promise.resolve(null),
-          ]);
-          useHubStore.setState({ accounts: accs, initialized: true });
-          setStandaloneOriginalMsg(msg);
-        } catch {
-          setStandaloneOriginalMsg(null);
+      .onComposeOpenEvent(
+        async ({ mode, messageId, toEmails, attachments, initialSubject, initialBody }) => {
+          const nextMode = (mode as ComposeMode) || "new";
+          setActiveComposeMode(nextMode);
+          setActiveComposeInitialTo(toEmails || "");
+          setActiveComposeInitialAttachments(attachments || []);
+          setActiveComposeInitialSubject(initialSubject || "");
+          setActiveComposeInitialBody(initialBody || "");
+          try {
+            const [accs, msg] = await Promise.all([
+              adapter.listAccounts(),
+              messageId ? adapter.getMessageById(messageId) : Promise.resolve(null),
+            ]);
+            useHubStore.setState({ accounts: accs, initialized: true });
+            setStandaloneOriginalMsg(msg);
+          } catch {
+            setStandaloneOriginalMsg(null);
+          }
+          setComposeSessionKey((k) => k + 1);
+          setComposeOpenActive(true);
+          setStandaloneReady(true);
         }
-        setComposeSessionKey((k) => k + 1);
-        setComposeOpenActive(true);
-        setStandaloneReady(true);
-      })
+      )
       .then((fn) => {
         unlistenOpen = fn;
       })
@@ -467,14 +507,17 @@ export const App: React.FC = () => {
         : "email"
       : activeTab === "contacts"
         ? "people"
-        : "file";
+        : activeTab === "memo"
+          ? "memo"
+          : "file";
 
   // Lazy Keep-Alive: mount each tab on first visit and keep it alive when switching tabs
-  // so Email (3,000+ messages), People, Chat, and File switch instantaneously without re-querying DB/re-classifying.
+  // so Email (3,000+ messages), People, Chat, Memo, and File switch instantaneously without re-querying DB/re-classifying.
   const [visitedMenus, setVisitedMenus] = useState<Record<AppMenuId, boolean>>(() => ({
     email: currentMenuId === "email",
     people: currentMenuId === "people",
     chat: currentMenuId === "chat",
+    memo: currentMenuId === "memo",
     file: currentMenuId === "file",
   }));
 
@@ -490,6 +533,8 @@ export const App: React.FC = () => {
       setCommChannel("chat");
     } else if (id === "people") {
       setActiveTab("contacts");
+    } else if (id === "memo") {
+      setActiveTab("memo");
     } else {
       setActiveTab("provenance");
     }
@@ -813,6 +858,9 @@ export const App: React.FC = () => {
           mode={activeComposeMode}
           originalMessage={standaloneOriginalMsg}
           initialTo={activeComposeInitialTo}
+          initialAttachments={activeComposeInitialAttachments}
+          initialSubject={activeComposeInitialSubject}
+          initialBody={activeComposeInitialBody}
           onClose={() => adapter.closeCurrentWindow()}
         />
         {lastError && (
@@ -939,6 +987,8 @@ export const App: React.FC = () => {
                     <Users className="w-3 h-3" />
                   ) : item.id === "chat" ? (
                     <MessageSquare className="w-3 h-3" />
+                  ) : item.id === "memo" ? (
+                    <StickyNote className="w-3 h-3" />
                   ) : (
                     <Fingerprint className="w-3 h-3" />
                   );
@@ -981,7 +1031,9 @@ export const App: React.FC = () => {
           {/* Context-Aware Preferences Button for the Active Tab (Email / People / Chat / File) */}
           <button
             type="button"
-            onClick={() => openPreferences(currentMenuId, "general")}
+            onClick={() =>
+              openPreferences(currentMenuId === "memo" ? "email" : currentMenuId, "general")
+            }
             className="h-6 inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700 px-2 text-[11px] font-medium text-slate-200 hover:text-white transition cursor-pointer"
             title={`Open ${APP_MENU_META[currentMenuId].label} Preferences`}
           >
@@ -1254,6 +1306,17 @@ export const App: React.FC = () => {
               <ChatHubView isActive={currentMenuId === "chat"} />
             </div>
           )}
+          {visitedMenus.memo && (
+            <div
+              className={
+                currentMenuId === "memo"
+                  ? "flex-1 min-h-0 flex overflow-hidden"
+                  : "hidden"
+              }
+            >
+              <MemoHubView isActive={currentMenuId === "memo"} />
+            </div>
+          )}
           {visitedMenus.people && (
             <div
               className={
@@ -1383,7 +1446,10 @@ export const App: React.FC = () => {
         onToast={(msg) => useHubStore.getState().showToast(msg)}
       />
       <AccountSettingsModal />
-      <ProjectSettingsModal />
+      <ProjectSettingsModal
+        initialRegisterFolder={pendingRegisterProjectFolder}
+        onConsumedRegisterFolder={() => setPendingRegisterProjectFolder(null)}
+      />
       <AboutDialog
         open={aboutOpen}
         onClose={() => setAboutOpen(false)}

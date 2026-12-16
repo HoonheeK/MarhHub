@@ -1,5 +1,65 @@
 [
   {
+    "version": "0.5.1",
+    "date": "2026-12-16",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.5.1 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.5.1 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.5.1 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.5.1",
+    "date": "2026-12-16",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.5.1 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.5.1 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.5.1 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.5.0",
+    "date": "2026-12-16",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.5.0 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.5.0 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.5.0 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.5.0",
+    "date": "2026-12-16",
+    "notes": {
+      "ko": [
+        "MHZipy 와 연동 기능 추가"
+      ],
+      "en": [
+        "Added linkage function with MHZipy"
+      ],
+      "ja": [
+        "MHZipyと連動機能を追加"
+      ]
+    }
+  },
+  {
     "version": "0.4.5",
     "date": "2026-12-16",
     "notes": {

@@ -61,6 +61,7 @@ import {
   Pencil,
   Plane,
   Play,
+  Plus,
   RefreshCw,
   Reply,
   ReplyAll,
@@ -74,6 +75,7 @@ import {
   Sparkles,
   SquarePen,
   Star,
+  StickyNote,
   Tag,
   Trash2,
   Truck,
@@ -101,6 +103,11 @@ import {
   type AdvancedSearchState,
 } from "./AdvancedSearchPanel";
 import { EmailBodyViewer, type EmailBodyViewerHandle } from "./EmailBodyViewer";
+import { EmailPostItOverlay } from "./EmailPostItOverlay";
+import {
+  buildMarkdownExportFilename,
+  formatMessageToMarkdown,
+} from "../core/mailMarkdownExport";
 import { ExtractContactsModal } from "./ExtractContactsModal";
 import { MailComposeModal, type ComposeMode } from "./MailComposeModal";
 import { MailRulesModal } from "./MailRulesModal";
@@ -129,6 +136,7 @@ import {
   type SmartTriageReviewedMap,
 } from "../core/smartTriage";
 import type {
+  EmailMemoRecord,
   IntakeResult,
   MailFolder,
   ProviderType,
@@ -1217,6 +1225,49 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
   const [threadFlowSeedMessage, setThreadFlowSeedMessage] =
     useState<UnifiedMessage | null>(null);
 
+  // Email Post-it Memos state (auto-timestamped draggable Post-it notes in Mail Viewer)
+  const [selectedMessageMemos, setSelectedMessageMemos] = useState<EmailMemoRecord[]>([]);
+  const [postItsVisible, setPostItsVisible] = useState(true);
+  const [postItCreateTrigger, setPostItCreateTrigger] = useState(0);
+
+  const loadSelectedMessageMemos = useCallback(
+    async (msgId?: string | null) => {
+      if (!msgId) {
+        setSelectedMessageMemos([]);
+        return;
+      }
+      try {
+        const list = await adapter.listEmailMemos(msgId);
+        setSelectedMessageMemos(list);
+      } catch {
+        setSelectedMessageMemos([]);
+      }
+    },
+    [adapter]
+  );
+
+  useEffect(() => {
+    void loadSelectedMessageMemos(selectedMessage?.id);
+  }, [selectedMessage?.id, loadSelectedMessageMemos]);
+
+  useEffect(() => {
+    const onChanged = () => {
+      void loadSelectedMessageMemos(selectedMessageRef.current?.id);
+    };
+    window.addEventListener("marhhub:email-memos-changed", onChanged);
+    return () => window.removeEventListener("marhhub:email-memos-changed", onChanged);
+  }, [loadSelectedMessageMemos]);
+
+  const handleSpawnPostItMemo = useCallback((switchMsgId?: string) => {
+    setPostItsVisible(true);
+    if (switchMsgId && switchMsgId !== selectedMessageRef.current?.id) {
+      setSelectedMessageId(switchMsgId);
+      window.setTimeout(() => setPostItCreateTrigger((c) => c + 1), 50);
+    } else {
+      setPostItCreateTrigger((c) => c + 1);
+    }
+  }, []);
+
   const openThreadFlow = useCallback(
     async (msg: UnifiedMessage) => {
       setContextMenu(null);
@@ -1304,6 +1355,29 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
     []
   );
 
+  const resolveFullMessage = useCallback(
+    async (id: string, fallback?: UnifiedMessage): Promise<UnifiedMessage | null> => {
+      const cached =
+        (selectedMessageDetail?.id === id ? selectedMessageDetail : null) ||
+        messageByIdMap.get(id) ||
+        (fallback?.id === id ? fallback : null);
+      if (
+        cached &&
+        ((cached.bodyHtml && cached.bodyHtml.trim()) ||
+          (cached.bodyText && cached.bodyText.trim()))
+      ) {
+        return cached;
+      }
+      try {
+        const full = await adapter.getMessageById(id);
+        return full || cached || null;
+      } catch {
+        return cached || null;
+      }
+    },
+    [adapter, messageByIdMap, selectedMessageDetail]
+  );
+
   const handleExportMessages = useCallback(
     async (
       targetIds: string[],
@@ -1315,22 +1389,6 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
 
       const uniqueIds = Array.from(new Set(targetIds));
       const resolvedMessages: UnifiedMessage[] = [];
-
-      const resolveFullMessage = async (id: string, fallback?: UnifiedMessage): Promise<UnifiedMessage | null> => {
-        const cached =
-          (selectedMessageDetail?.id === id ? selectedMessageDetail : null) ||
-          messageByIdMap.get(id) ||
-          (fallback?.id === id ? fallback : null);
-        if (cached && ((cached.bodyHtml && cached.bodyHtml.trim()) || (cached.bodyText && cached.bodyText.trim()))) {
-          return cached;
-        }
-        try {
-          const full = await adapter.getMessageById(id);
-          return full || cached || null;
-        } catch {
-          return cached || null;
-        }
-      };
 
       try {
         if (uniqueIds.length <= 1) {
@@ -4551,6 +4609,54 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                     </>
                   )}
 
+                  {/* Email Post-it Memo Button (click to create or toggle Post-its) */}
+                  <div className="inline-flex items-stretch shrink-0 h-7">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedMessageMemos.length === 0) {
+                          handleSpawnPostItMemo();
+                        } else {
+                          setPostItsVisible((v) => !v);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 border px-2 py-1 text-xs font-medium transition cursor-pointer shrink-0 ${
+                        selectedMessageMemos.length > 0 ? "rounded-l-md" : "rounded-md"
+                      } ${
+                        selectedMessageMemos.length > 0 && postItsVisible
+                          ? "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200"
+                          : selectedMessageMemos.length > 0
+                            ? "bg-amber-500/10 hover:bg-amber-500/20 border-amber-400/35 text-amber-300"
+                            : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                      }`}
+                      title={
+                        selectedMessageMemos.length === 0
+                          ? "Add a Post-it memo on this email"
+                          : postItsVisible
+                            ? "Hide Post-it memos"
+                            : "Show Post-it memos"
+                      }
+                    >
+                      <StickyNote className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="hidden @[720px]:inline">Memo</span>
+                      {selectedMessageMemos.length > 0 && (
+                        <span className="px-1 rounded bg-amber-500/25 text-[10px] font-bold">
+                          {selectedMessageMemos.length}
+                        </span>
+                      )}
+                    </button>
+                    {selectedMessageMemos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleSpawnPostItMemo()}
+                        className="inline-flex items-center justify-center rounded-r-md border border-l-0 border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/30 px-1.5 text-amber-200 transition cursor-pointer"
+                        title="Add new Post-it memo"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
                   {/* Split Open Button: Default opens Standalone Email Viewer; Chevron chooses Viewer or Original Web */}
                   <div
                     ref={viewerOpenMenuRef}
@@ -4860,20 +4966,31 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
 
             {/* Flexible Body + Optional Attachments Area (Uses 100% of available vertical height!) */}
             <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
-              <EmailBodyViewer
-                ref={bodyViewerRef}
-                messageId={selectedMessage.id}
-                bodyText={selectedMessage.bodyText}
-                bodyHtml={selectedMessage.bodyHtml}
-                isLoadingBody={
-                  loadingMessageId === selectedMessage.id &&
-                  !selectedMessage.bodyHtml &&
-                  !selectedMessage.bodyText
-                }
-                onFocusViewer={handleFocusViewer}
-                onTabFromIframe={handleTabFromIframe}
-                onBodyContextMenu={handleViewerContextMenu}
-              />
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <EmailBodyViewer
+                  ref={bodyViewerRef}
+                  messageId={selectedMessage.id}
+                  bodyText={selectedMessage.bodyText}
+                  bodyHtml={selectedMessage.bodyHtml}
+                  isLoadingBody={
+                    loadingMessageId === selectedMessage.id &&
+                    !selectedMessage.bodyHtml &&
+                    !selectedMessage.bodyText
+                  }
+                  onFocusViewer={handleFocusViewer}
+                  onTabFromIframe={handleTabFromIframe}
+                  onBodyContextMenu={handleViewerContextMenu}
+                />
+                <EmailPostItOverlay
+                  messageId={selectedMessage.id}
+                  memos={selectedMessageMemos}
+                  visible={postItsVisible}
+                  createTrigger={postItCreateTrigger}
+                  onToggleVisible={setPostItsVisible}
+                  onMemosChanged={() => loadSelectedMessageMemos(selectedMessage.id)}
+                  onToast={showToast}
+                />
+              </div>
 
               {/* Compact Attachments Strip (only expands when attachments exist) */}
               {selectedMessage.attachments.length > 0 && (
@@ -5313,16 +5430,30 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                 )}
 
                 {count === 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void openThreadFlow(contextMenu.message);
-                    }}
-                    className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-indigo-200 hover:bg-indigo-500/20 transition cursor-pointer"
-                  >
-                    <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>View Thread Flow (Re / Fw)</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void openThreadFlow(contextMenu.message);
+                      }}
+                      className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-indigo-200 hover:bg-indigo-500/20 transition cursor-pointer"
+                    >
+                      <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>View Thread Flow (Re / Fw)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = contextMenu.message.id;
+                        setContextMenu(null);
+                        handleSpawnPostItMemo(targetId);
+                      }}
+                      className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-amber-200 hover:bg-amber-500/15 transition cursor-pointer"
+                    >
+                      <StickyNote className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Add Post-it Memo</span>
+                    </button>
+                  </>
                 )}
 
                 {count > 1 ? (
@@ -5809,6 +5940,17 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                 <GitBranch className="w-3.5 h-3.5 text-indigo-400" />
                 <span>View Thread Flow (Re / Fw)</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null);
+                  handleSpawnPostItMemo();
+                }}
+                className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-amber-200 hover:bg-amber-500/15 transition cursor-pointer"
+              >
+                <StickyNote className="w-3.5 h-3.5 text-amber-400" />
+                <span>Add Post-it Memo</span>
+              </button>
 
               <div className="my-1 border-t border-slate-800" />
 
@@ -6097,6 +6239,43 @@ export const InboxIntakeView: React.FC<{ isActive?: boolean }> = ({
                   ? ` (${exportSubmenu.targetIds.length})`
                   : ""}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const ids = exportSubmenu.targetIds;
+                const fallback = exportSubmenu.fallbackMessage;
+                setExportSubmenu(null);
+                setContextMenu(null);
+                try {
+                  const uniqueIds = Array.from(new Set(ids));
+                  const firstId = uniqueIds[0] || fallback?.id;
+                  if (!firstId) return;
+                  const loaded: UnifiedMessage[] = [];
+                  for (const id of uniqueIds.length > 0 ? uniqueIds : [firstId]) {
+                    const full = await resolveFullMessage(id, fallback);
+                    if (full) loaded.push(full);
+                  }
+                  if (loaded.length === 0) {
+                    showToast("Failed to load message for Markdown export.");
+                    return;
+                  }
+                  const mdContent = loaded.map((m) => formatMessageToMarkdown(m)).join("\n\n---\n\n");
+                  const fileName = buildMarkdownExportFilename(loaded[0]);
+                  const saved = await adapter.exportMessageMarkdown(fileName, mdContent, true);
+                  if (saved) {
+                    showToast(`Saved Markdown & opened in MHZipy: ${saved}`);
+                  }
+                } catch (err: unknown) {
+                  showToast(
+                    `Markdown export failed: ${err instanceof Error ? err.message : String(err)}`
+                  );
+                }
+              }}
+              className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 hover:bg-slate-800 transition cursor-pointer text-emerald-300"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Markdown (MHZipy)</span>
             </button>
           </div>,
           document.body

@@ -135,6 +135,7 @@ pub fn send_mail(
     _subject: &str,
     _body_text: &str,
     _body_html: Option<&str>,
+    _attachment_paths: &[String],
 ) -> Result<(), String> {
     Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
 }
@@ -1179,6 +1180,7 @@ mod win_com {
         subject: &str,
         body_text: &str,
         body_html: Option<&str>,
+        attachment_paths: &[String],
     ) -> Result<(), String> {
         let (_guard, ol, ns) = open_outlook_namespace()?;
         let mail = ol.call_obj("CreateItem", &[VARIANT::from(0i32)])?;
@@ -1197,6 +1199,17 @@ mod win_com {
             mail.put("HTMLBody", v_str(html))?;
         } else {
             mail.put("Body", v_str(body_text))?;
+        }
+
+        if !attachment_paths.is_empty() {
+            if let Ok(atts) = mail.get_obj("Attachments") {
+                for ap in attachment_paths {
+                    let clean = ap.trim();
+                    if !clean.is_empty() && std::path::Path::new(clean).is_file() {
+                        let _ = atts.call("Add", &[v_str(clean)]);
+                    }
+                }
+            }
         }
 
         let _ = mail.call("Send", &[])?;
@@ -1768,6 +1781,7 @@ pub fn send_mail(
     subject: &str,
     body_text: &str,
     body_html: Option<&str>,
+    attachment_paths: &[String],
 ) -> Result<(), String> {
     let from_email = from_email.to_string();
     let to = to.to_vec();
@@ -1775,6 +1789,7 @@ pub fn send_mail(
     let subject = subject.to_string();
     let body_text = body_text.to_string();
     let body_html = body_html.map(|s| s.to_string());
+    let attachment_paths = attachment_paths.to_vec();
     win_com::run_on_sta_thread(move || {
         win_com::send_mail(
             &from_email,
@@ -1783,6 +1798,7 @@ pub fn send_mail(
             &subject,
             &body_text,
             body_html.as_deref(),
+            &attachment_paths,
         )
     })
 }

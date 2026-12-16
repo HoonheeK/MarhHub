@@ -22,7 +22,16 @@ export const ProjectRoutingSettingsPanel: React.FC<{
   onDirtyChange?: (dirty: boolean) => void;
   registerSaveHandler?: (fn: (() => Promise<void>) | null) => void;
   hideInlineSaveButton?: boolean;
-}> = ({ onSaved, onDirtyChange, registerSaveHandler, hideInlineSaveButton = false }) => {
+  initialRegisterFolder?: { folderPath: string; suggestedName?: string | null } | null;
+  onConsumedRegisterFolder?: () => void;
+}> = ({
+  onSaved,
+  onDirtyChange,
+  registerSaveHandler,
+  hideInlineSaveButton = false,
+  initialRegisterFolder = null,
+  onConsumedRegisterFolder,
+}) => {
   const {
     projectSpaces,
     selectedProjectSpaceId,
@@ -49,14 +58,54 @@ export const ProjectRoutingSettingsPanel: React.FC<{
   };
 
   useEffect(() => {
+    if (!initialRegisterFolder?.folderPath) return;
+    const rawFolder = initialRegisterFolder.folderPath.trim();
+    if (!rawFolder) return;
+    const existing = projectSpaces.find(
+      (s) => s.mhzipyRootFolder.trim().toLowerCase() === rawFolder.toLowerCase()
+    );
+    if (existing) {
+      setEditingSpace({ ...existing });
+      showToast(`Folder is already registered under project "${existing.name}".`);
+    } else {
+      const folderLeaf =
+        initialRegisterFolder.suggestedName?.trim() ||
+        rawFolder.replace(/\\+$/, "").split(/[\\/]/).pop() ||
+        `Project ${projectSpaces.length + 1}`;
+      const code = folderLeaf
+        .replace(/[^A-Za-z0-9]/g, "")
+        .toUpperCase()
+        .slice(0, 8) || `PRJ-${projectSpaces.length + 1}`;
+      updateEditingSpace({
+        id: `019395a0-${Math.floor(Math.random() * 9000 + 1000)}-7000-8000-${Date.now()
+          .toString(16)
+          .padStart(12, "0")
+          .slice(-12)}`,
+        name: folderLeaf,
+        code,
+        mhzipyRootFolder: rawFolder,
+        folderNamingRule: "date_sender",
+        autoExtractZip: true,
+        marhnoteWsDbPath: projectSpaces[0]?.marhnoteWsDbPath || "",
+        marhnoteProjectId: "default",
+        marhnoteProjectName: folderLeaf,
+        marhnoteIntakePageId: "",
+        updatedAt: new Date().toISOString(),
+      });
+      showToast(`Pre-filled new project folder from MHZipy. Click "Save Project Settings" to confirm.`);
+    }
+    onConsumedRegisterFolder?.();
+  }, [initialRegisterFolder, projectSpaces]);
+
+  useEffect(() => {
     const current =
       projectSpaces.find((s) => s.id === selectedProjectSpaceId) ||
       projectSpaces[0] ||
       null;
-    if (current) {
+    if (current && !initialRegisterFolder) {
       setEditingSpace((prev) => (prev && prev.id === current.id ? prev : { ...current }));
     }
-  }, [selectedProjectSpaceId, projectSpaces]);
+  }, [selectedProjectSpaceId, projectSpaces, initialRegisterFolder]);
 
   const handleSave = async () => {
     if (!editingSpace) return;
@@ -366,7 +415,10 @@ export const ProjectRoutingSettingsPanel: React.FC<{
   );
 };
 
-export const ProjectSettingsModal: React.FC = () => {
+export const ProjectSettingsModal: React.FC<{
+  initialRegisterFolder?: { folderPath: string; suggestedName?: string | null } | null;
+  onConsumedRegisterFolder?: () => void;
+}> = ({ initialRegisterFolder = null, onConsumedRegisterFolder }) => {
   const { isProjectModalOpen, setProjectModalOpen } = useHubStore();
 
   if (!isProjectModalOpen) return null;
@@ -402,7 +454,10 @@ export const ProjectSettingsModal: React.FC = () => {
         </div>
 
         <div className="p-5 overflow-y-auto">
-          <ProjectRoutingSettingsPanel />
+          <ProjectRoutingSettingsPanel
+            initialRegisterFolder={initialRegisterFolder}
+            onConsumedRegisterFolder={onConsumedRegisterFolder}
+          />
         </div>
       </div>
     </div>

@@ -220,6 +220,20 @@ export const ProvenanceExplorerView: React.FC = () => {
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   onClick={async () => {
+                    try {
+                      const msg = await adapter.openInMhzipy(selectedRecord.savedFilePath);
+                      showToast(msg);
+                    } catch (err: unknown) {
+                      showToast(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open in MHZipy
+                </button>
+                <button
+                  onClick={async () => {
                     const msg = await adapter.revealInMhzipyOrExplorer(
                       selectedRecord.savedFilePath
                     );

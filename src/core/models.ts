@@ -45,6 +45,18 @@ export interface MailFolder {
   unreadCount?: number;
 }
 
+export interface LocalAttachmentInfo {
+  path: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface PendingComposePayload {
+  attachments: LocalAttachmentInfo[];
+  subject?: string | null;
+  body?: string | null;
+}
+
 export interface SendMailRequest {
   accountId: string;
   fromEmail: string;
@@ -54,6 +66,7 @@ export interface SendMailRequest {
   bodyText: string;
   bodyHtml?: string | null;
   draftId?: string | null;
+  attachmentPaths?: string[];
 }
 
 export interface SaveDraftRequest {
@@ -189,6 +202,20 @@ export interface UnifiedMessage {
   inReplyTo?: string;
   referencesHeader?: string;
   conversationId?: string;
+}
+
+export interface EmailMemoRecord {
+  id: string;
+  messageId: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  messageSubject: string;
+  messageSenderName: string;
+  messageSenderAddress: string;
+  messageReceivedAt: string;
+  messageTriageFolder: string;
+  messageProvider: string;
 }
 
 export interface FileIntakeRecord {

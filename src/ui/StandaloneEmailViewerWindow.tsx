@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -12,16 +12,23 @@ import {
   Mail,
   Minus,
   Paperclip,
+  Plus,
   Reply,
   ReplyAll,
   Square,
+  StickyNote,
   X,
 } from "lucide-react";
 import { getPlatformAdapter } from "../adapters";
-import type { UnifiedMessage } from "../core/models";
+import type { EmailMemoRecord, UnifiedMessage } from "../core/models";
 import { useHubStore } from "../core/useHubStore";
 import { ProviderBadge } from "./ProviderBadge";
 import { EmailBodyViewer, type EmailBodyViewerHandle } from "./EmailBodyViewer";
+import { EmailPostItOverlay } from "./EmailPostItOverlay";
+import {
+  buildMarkdownExportFilename,
+  formatMessageToMarkdown,
+} from "../core/mailMarkdownExport";
 import {
   detectEmailLanguage,
   getAreaFontStyle,
@@ -56,8 +63,28 @@ export const StandaloneEmailViewerWindow: React.FC<
   const { showToast, toastMessage, accounts } = useHubStore();
   const [isMaximized, setIsMaximized] = useState(false);
   const [showHeaderDetails, setShowHeaderDetails] = useState(false);
+  const [memos, setMemos] = useState<EmailMemoRecord[]>([]);
+  const [postItsVisible, setPostItsVisible] = useState(true);
+  const [postItCreateTrigger, setPostItCreateTrigger] = useState(0);
   const dragStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const viewerRef = useRef<EmailBodyViewerHandle>(null);
+
+  const loadMemos = useCallback(async () => {
+    if (!message?.id) {
+      setMemos([]);
+      return;
+    }
+    try {
+      const list = await adapter.listEmailMemos(message.id);
+      setMemos(list);
+    } catch {
+      setMemos([]);
+    }
+  }, [adapter, message?.id]);
+
+  useEffect(() => {
+    void loadMemos();
+  }, [loadMemos]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -171,6 +198,18 @@ export const StandaloneEmailViewerWindow: React.FC<
     }
   };
 
+  const handleExportMarkdownInMhzipy = async () => {
+    if (!message) return;
+    try {
+      const md = formatMessageToMarkdown(message);
+      const fname = buildMarkdownExportFilename(message);
+      const saved = await adapter.exportMessageMarkdown(fname, md, true);
+      if (saved) showToast(`Saved Markdown & opened in MHZipy: ${saved}`);
+    } catch (err: unknown) {
+      showToast(`Markdown export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/90">
       {/* Frameless Custom Titlebar */}
@@ -272,6 +311,56 @@ export const StandaloneEmailViewerWindow: React.FC<
                 >
                   <Forward className="w-3.5 h-3.5 text-emerald-400" />
                 </button>
+                <div className="inline-flex items-stretch shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (memos.length === 0) {
+                        setPostItsVisible(true);
+                        setPostItCreateTrigger((c) => c + 1);
+                      } else {
+                        setPostItsVisible((v) => !v);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 border px-2 py-1 text-xs font-medium transition cursor-pointer ${
+                      memos.length > 0 ? "rounded-l-md" : "rounded-md"
+                    } ${
+                      memos.length > 0 && postItsVisible
+                        ? "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200"
+                        : memos.length > 0
+                          ? "bg-amber-500/10 hover:bg-amber-500/20 border-amber-400/35 text-amber-300"
+                          : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                    }`}
+                    title={
+                      memos.length === 0
+                        ? "Add a Post-it memo on this email"
+                        : postItsVisible
+                          ? "Hide Post-it memos"
+                          : "Show Post-it memos"
+                    }
+                  >
+                    <StickyNote className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Memo</span>
+                    {memos.length > 0 && (
+                      <span className="px-1 rounded bg-amber-500/25 text-[10px] font-bold">
+                        {memos.length}
+                      </span>
+                    )}
+                  </button>
+                  {memos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPostItsVisible(true);
+                        setPostItCreateTrigger((c) => c + 1);
+                      }}
+                      className="inline-flex items-center justify-center rounded-r-md border border-l-0 border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/30 px-1.5 text-amber-200 transition cursor-pointer"
+                      title="Add new Post-it memo"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
                 <div className="h-4 w-px bg-slate-800 mx-0.5" />
                 <button
                   type="button"
@@ -290,6 +379,15 @@ export const StandaloneEmailViewerWindow: React.FC<
                 >
                   <FileCode2 className="w-3.5 h-3.5 text-sky-400" />
                   <span>EML</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportMarkdownInMhzipy}
+                  className="inline-flex items-center gap-1 rounded-md bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/50 px-2 py-1 text-xs font-medium text-sky-200 transition cursor-pointer"
+                  title="Save as Markdown and open in MHZipy Markdown Editor"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>MD (MHZipy)</span>
                 </button>
                 {message.deepLinkUrl && (
                   <button
@@ -407,12 +505,21 @@ export const StandaloneEmailViewerWindow: React.FC<
 
           {/* Full-Height Email Body Viewer */}
           <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
-            <div className="flex-1 min-h-0 flex flex-col">
+            <div className="relative flex-1 min-h-0 flex flex-col">
               <EmailBodyViewer
                 ref={viewerRef}
                 messageId={message.id}
                 bodyHtml={message.bodyHtml}
                 bodyText={message.bodyText}
+              />
+              <EmailPostItOverlay
+                messageId={message.id}
+                memos={memos}
+                visible={postItsVisible}
+                createTrigger={postItCreateTrigger}
+                onToggleVisible={setPostItsVisible}
+                onMemosChanged={loadMemos}
+                onToast={showToast}
               />
             </div>
 

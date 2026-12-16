@@ -15,6 +15,7 @@ import {
   ListOrdered,
   Minus,
   Palette,
+  Paperclip,
   Quote,
   Redo2,
   Reply,
@@ -36,7 +37,7 @@ import {
 import { useHubStore } from "../core/useHubStore";
 import { getPlatformAdapter } from "../adapters";
 import { loadEmailPreferences } from "../core/emailPreferences";
-import type { ContactRecord, UnifiedMessage } from "../core/models";
+import type { ContactRecord, LocalAttachmentInfo, UnifiedMessage } from "../core/models";
 import { FindReplaceBar, parseSearchEscapeSequences } from "./FindReplaceBar";
 import { PeopleRecipientInput } from "./PeopleRecipientInput";
 import {
@@ -52,6 +53,9 @@ interface MailComposeModalProps {
   mode: ComposeMode;
   originalMessage: UnifiedMessage | null;
   initialTo?: string;
+  initialAttachments?: LocalAttachmentInfo[];
+  initialSubject?: string;
+  initialBody?: string;
   standalone?: boolean;
   onClose: () => void;
 }
@@ -271,6 +275,9 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
   mode,
   originalMessage,
   initialTo = "",
+  initialAttachments,
+  initialSubject = "",
+  initialBody = "",
   standalone = false,
   onClose,
 }) => {
@@ -336,6 +343,11 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
   const [subject, setSubject] = useState("");
   const [plainBody, setPlainBody] = useState("");
   const [htmlBody, setHtmlBody] = useState("");
+  const [localAttachments, setLocalAttachments] = useState<LocalAttachmentInfo[]>([]);
+  const [isDraggingOsFilesIn, setIsDraggingOsFilesIn] = useState(false);
+  const attDragStartRef = useRef<{ path: string; x: number; y: number; started: boolean } | null>(
+    null
+  );
   const [composeFormat, setComposeFormat] = useState<ComposeFormat>(
     () => loadEmailPreferences().defaultComposerMode
   );
@@ -670,10 +682,13 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
       draftIdRef.current = null;
       setToField(initialTo.trim());
       setCcField("");
-      setSubject("");
-      setPlainBody("");
-      setHtmlBody("");
-      if (wysiwygRef.current) wysiwygRef.current.innerHTML = "";
+      setSubject(initialSubject || "");
+      const bodyStr = initialBody || "";
+      setPlainBody(bodyStr);
+      const bodyHtmlInit = bodyStr ? plainTextToHtml(bodyStr) : "";
+      setHtmlBody(bodyHtmlInit);
+      if (wysiwygRef.current) wysiwygRef.current.innerHTML = bodyHtmlInit;
+      setLocalAttachments(initialAttachments ? [...initialAttachments] : []);
       return;
     }
 
@@ -738,6 +753,99 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
       el.innerHTML = htmlBody;
     }
   }, [open, composeFormat, htmlBody]);
+
+  // Listen for OS file drag-and-drop INTO Composer (Desktop / Explorer / MHZipy -> Attach)
+  useEffect(() => {
+    if (!open || !isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    adapter
+      .onWindowFileDropEvent((ev) => {
+        if (ev.type === "enter") {
+          setIsDraggingOsFilesIn(true);
+        } else if (ev.type === "leave") {
+          setIsDraggingOsFilesIn(false);
+        } else if (ev.type === "drop") {
+          setIsDraggingOsFilesIn(false);
+          if (ev.paths && ev.paths.length > 0) {
+            void adapter
+              .inspectLocalFiles(ev.paths)
+              .then((infos) => {
+                if (infos.length === 0) return;
+                setLocalAttachments((prev) => {
+                  const existing = new Set(prev.map((x) => x.path.toLowerCase()));
+                  const merged = [...prev];
+                  for (const item of infos) {
+                    if (!existing.has(item.path.toLowerCase())) {
+                      merged.push(item);
+                    }
+                  }
+                  return merged;
+                });
+              })
+              .catch(() => { });
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => { });
+    return () => {
+      unlisten?.();
+      setIsDraggingOsFilesIn(false);
+    };
+  }, [open, isDesktop, adapter]);
+
+  // Global mousemove/mouseup listener for smooth OS Drag-Out of Composer attachment pills
+  useEffect(() => {
+    if (!open || !isDesktop) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const drag = attDragStartRef.current;
+      if (!drag || drag.started) return;
+      if ((e.buttons & 1) === 0) {
+        attDragStartRef.current = null;
+        return;
+      }
+      const dx = Math.abs(e.clientX - drag.x);
+      const dy = Math.abs(e.clientY - drag.y);
+      if (dx > 5 || dy > 5) {
+        drag.started = true;
+        const targetPath = drag.path;
+        attDragStartRef.current = null;
+        void adapter.startFileDrag(targetPath).catch((err) => {
+          setLocalError(
+            `Failed to drag file: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+      }
+    };
+    const onMouseUp = () => {
+      attDragStartRef.current = null;
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [open, isDesktop, adapter]);
+
+  const handleOpenLocalAttachment = (att: LocalAttachmentInfo) => {
+    void adapter
+      .openAttachment({
+        id: att.path,
+        fileName: att.name,
+        mimeType: "",
+        sizeBytes: att.sizeBytes,
+        isArchive: att.name.toLowerCase().endsWith(".zip"),
+        sourceLocalPath: att.path,
+      })
+      .catch((err) => {
+        setLocalError(
+          `Failed to open attachment: ${err instanceof Error ? err.message : String(err)}`
+        );
+      });
+  };
 
   // Auto-save in-progress email to Draft folder after 1.5s of inactivity
   useEffect(() => {
@@ -821,6 +929,32 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
     document.addEventListener("mousedown", onDocDown);
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [openPopover]);
+
+  const [copiedRecipientField, setCopiedRecipientField] = useState<"to" | "cc" | null>(null);
+
+  const contactNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of peopleContacts) {
+      const em = (c.email || "").trim().toLowerCase();
+      const nm = (c.name || "").trim();
+      if (em && nm && nm.toLowerCase() !== em) {
+        map.set(em, nm);
+      }
+    }
+    return map;
+  }, [peopleContacts]);
+
+  const fallbackNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    if (originalMessage?.senderAddress && originalMessage?.senderName) {
+      const em = originalMessage.senderAddress.trim().toLowerCase();
+      const nm = originalMessage.senderName.trim();
+      if (em && nm && nm.toLowerCase() !== em && !/^to:\s*/i.test(nm)) {
+        map.set(em, nm);
+      }
+    }
+    return map;
+  }, [originalMessage]);
 
   if (!open) return null;
 
@@ -1213,6 +1347,7 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
       bodyText: finalPlain,
       bodyHtml: finalHtml,
       draftId: draftIdRef.current,
+      attachmentPaths: localAttachments.map((a) => a.path),
     });
     if (ok) {
       onClose();
@@ -1220,32 +1355,6 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
       isSendingRef.current = false;
     }
   };
-
-  const [copiedRecipientField, setCopiedRecipientField] = useState<"to" | "cc" | null>(null);
-
-  const contactNameByEmail = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const c of peopleContacts) {
-      const em = (c.email || "").trim().toLowerCase();
-      const nm = (c.name || "").trim();
-      if (em && nm && nm.toLowerCase() !== em) {
-        map.set(em, nm);
-      }
-    }
-    return map;
-  }, [peopleContacts]);
-
-  const fallbackNameByEmail = useMemo(() => {
-    const map = new Map<string, string>();
-    if (originalMessage?.senderAddress && originalMessage?.senderName) {
-      const em = originalMessage.senderAddress.trim().toLowerCase();
-      const nm = originalMessage.senderName.trim();
-      if (em && nm && nm.toLowerCase() !== em && !/^to:\s*/i.test(nm)) {
-        map.set(em, nm);
-      }
-    }
-    return map;
-  }, [originalMessage]);
 
   const formatAddressesForExternal = (raw: string): string[] => {
     return parseAddressList(raw)
@@ -1324,8 +1433,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
               });
             }}
             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition cursor-pointer ${showFindBar
-                ? "bg-indigo-600 border-indigo-500 text-white"
-                : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white"
+              ? "bg-indigo-600 border-indigo-500 text-white"
+              : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white"
               }`}
             title="Find & Replace (Ctrl+F / Ctrl+H)"
           >
@@ -1339,8 +1448,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
               type="button"
               onClick={() => switchFormat("html")}
               className={`inline-flex items-center gap-1 rounded px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${composeFormat === "html"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
                 }`}
               title="HTML WYSIWYG Rich Editor"
             >
@@ -1351,8 +1460,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
               type="button"
               onClick={() => switchFormat("text")}
               className={`inline-flex items-center gap-1 rounded px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${composeFormat === "text"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
                 }`}
               title="Plain Text Only"
             >
@@ -1483,6 +1592,90 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
             className="w-full rounded-md bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
           />
         </div>
+
+        {/* Attachments Row (Pre-populated from MHZipy or picked/dropped locally) */}
+        <div
+          className={`grid grid-cols-[60px_1fr] items-start gap-2 rounded-lg transition ${isDraggingOsFilesIn
+              ? "bg-sky-500/15 ring-1 ring-sky-400/70 px-2 py-1.5 -mx-2"
+              : ""
+            }`}
+        >
+          <label className="text-xs font-medium text-slate-400 pt-1">Attach</label>
+          <div className="flex flex-wrap items-center gap-1.5 min-h-6.5">
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await adapter.pickComposeAttachments();
+                if (picked.length > 0) {
+                  setLocalAttachments((prev) => {
+                    const existing = new Set(prev.map((x) => x.path.toLowerCase()));
+                    const merged = [...prev];
+                    for (const item of picked) {
+                      if (!existing.has(item.path.toLowerCase())) {
+                        merged.push(item);
+                      }
+                    }
+                    return merged;
+                  });
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:text-white transition cursor-pointer"
+              title="Attach local files (or drag & drop files from Desktop / Folder / MHZipy)"
+            >
+              <Paperclip className="w-3 h-3 text-sky-400" />
+              Add Files
+            </button>
+            {isDraggingOsFilesIn && (
+              <span className="text-[11px] font-semibold text-sky-300 px-1.5">
+                Drop files anywhere to attach...
+              </span>
+            )}
+            {localAttachments.map((att) => {
+              const sizeStr =
+                att.sizeBytes >= 1024 * 1024
+                  ? `${(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                  : att.sizeBytes >= 1024
+                    ? `${Math.max(1, Math.round(att.sizeBytes / 1024))} KB`
+                    : `${att.sizeBytes} B`;
+              return (
+                <span
+                  key={att.path}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    attDragStartRef.current = null;
+                    handleOpenLocalAttachment(att);
+                  }}
+                  onMouseDown={(e) => {
+                    if (!isDesktop || e.button !== 0 || e.detail >= 2) return;
+                    if ((e.target as HTMLElement).closest("button")) return;
+                    attDragStartRef.current = {
+                      path: att.path,
+                      x: e.clientX,
+                      y: e.clientY,
+                      started: false,
+                    };
+                  }}
+                  title={`${att.path}\nDouble-click to open · Drag out to copy to Desktop / Folder / MHZipy`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 hover:border-sky-400/50 px-2 py-0.5 text-[11px] text-sky-200 max-w-65 select-none cursor-grab active:cursor-grabbing transition"
+                >
+                  <Paperclip className="w-3 h-3 shrink-0 text-sky-400" />
+                  <span className="truncate">{att.name}</span>
+                  <span className="text-[10px] text-slate-400 shrink-0">({sizeStr})</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalAttachments((prev) => prev.filter((x) => x.path !== att.path))
+                    }
+                    className="text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
+                    title="Remove attachment"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Rich WYSIWYG Formatting Toolbar (Only in HTML mode) */}
@@ -1605,8 +1798,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                 setOpenPopover((p) => (p === "text-color" ? null : "text-color"));
               }}
               className={`rounded p-1.5 transition cursor-pointer ${openPopover === "text-color"
-                  ? "bg-indigo-600/30 text-white"
-                  : "text-slate-300 hover:text-white hover:bg-slate-800"
+                ? "bg-indigo-600/30 text-white"
+                : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               title="Font Color"
             >
@@ -1656,8 +1849,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                 setOpenPopover((p) => (p === "bg-color" ? null : "bg-color"));
               }}
               className={`rounded p-1.5 transition cursor-pointer ${openPopover === "bg-color"
-                  ? "bg-indigo-600/30 text-white"
-                  : "text-slate-300 hover:text-white hover:bg-slate-800"
+                ? "bg-indigo-600/30 text-white"
+                : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               title="Highlight / Background Color"
             >
@@ -1683,8 +1876,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                       }}
                       title={col === "transparent" ? "None (Clear)" : col}
                       className={`w-6 h-6 rounded border border-slate-600 hover:scale-110 transition cursor-pointer ${col === "transparent"
-                          ? "relative after:content-[''] after:absolute after:inset-0 after:border-b-2 after:border-rose-500 after:-rotate-45 after:top-1/2"
-                          : ""
+                        ? "relative after:content-[''] after:absolute after:inset-0 after:border-b-2 after:border-rose-500 after:-rotate-45 after:top-1/2"
+                        : ""
                         }`}
                     />
                   ))}
@@ -1750,8 +1943,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                 setOpenPopover((p) => (p === "table" ? null : "table"));
               }}
               className={`rounded p-1.5 transition cursor-pointer ${openPopover === "table"
-                  ? "bg-indigo-600/30 text-white"
-                  : "text-slate-300 hover:text-white hover:bg-slate-800"
+                ? "bg-indigo-600/30 text-white"
+                : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               title="Insert Table"
             >
@@ -1777,8 +1970,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                           insertTableHtml(r, c);
                         }}
                         className={`w-6 h-6 rounded-sm border transition cursor-pointer ${active
-                            ? "bg-indigo-500/70 border-indigo-400"
-                            : "bg-slate-950 border-slate-700 hover:border-slate-500"
+                          ? "bg-indigo-500/70 border-indigo-400"
+                          : "bg-slate-950 border-slate-700 hover:border-slate-500"
                           }`}
                       />
                     );
@@ -1824,8 +2017,8 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
                 handleOpenLinkDialog();
               }}
               className={`rounded p-1.5 transition cursor-pointer ${openPopover === "link"
-                  ? "bg-indigo-600/30 text-white"
-                  : "text-slate-300 hover:text-white hover:bg-slate-800"
+                ? "bg-indigo-600/30 text-white"
+                : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               title="Insert Link"
             >

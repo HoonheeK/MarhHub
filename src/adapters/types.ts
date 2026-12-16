@@ -12,10 +12,12 @@ import type {
   ContactExtractResult,
   ContactFolderRecord,
   ContactRecord,
+  EmailMemoRecord,
   FileIntakeRecord,
   FolderCounts,
   IntakeRequest,
   IntakeResult,
+  LocalAttachmentInfo,
   MailFolder,
   MailStorageCleanupResult,
   MailStorageStats,
@@ -25,6 +27,7 @@ import type {
   NaverServerConfig,
   OutlookLocalAccount,
   OutlookLocalTestResult,
+  PendingComposePayload,
   ProjectSpace,
   SaveDraftRequest,
   SaveStorageLocationRequest,
@@ -54,6 +57,13 @@ export interface IPlatformAdapter {
   listMessages(folder?: string, provider?: string, query?: string): Promise<UnifiedMessage[]>;
   getMessageById(messageId: string): Promise<UnifiedMessage | null>;
   listThreadMessages(messageId: string): Promise<UnifiedMessage[]>;
+  listEmailMemos(messageId?: string, query?: string): Promise<EmailMemoRecord[]>;
+  upsertEmailMemo(
+    messageId: string,
+    content: string,
+    memoId?: string | null
+  ): Promise<EmailMemoRecord>;
+  deleteEmailMemo(memoId: string): Promise<void>;
   getFolderCounts(): Promise<FolderCounts>;
   listMailFolders(): Promise<MailFolder[]>;
   createMailFolder(name: string, parentId?: string | null, icon?: string | null): Promise<MailFolder>;
@@ -180,6 +190,22 @@ export interface IPlatformAdapter {
   pickFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
   pickMultipleFiles(): Promise<string[]>;
   revealInMhzipyOrExplorer(targetPath: string): Promise<string>;
+  openInMhzipy(filePath: string, mode?: string): Promise<string>;
+  exportMessageMarkdown(
+    suggestedFileName: string,
+    markdownContent: string,
+    openInMhzipy?: boolean
+  ): Promise<string | null>;
+  takePendingComposePayload(): Promise<PendingComposePayload | null>;
+  pickComposeAttachments(): Promise<LocalAttachmentInfo[]>;
+  inspectLocalFiles(paths: string[]): Promise<LocalAttachmentInfo[]>;
+  startFileDrag(filePath: string): Promise<boolean>;
+  onWindowFileDropEvent(
+    handler: (payload: { type: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void
+  ): Promise<() => void>;
+  onRegisterProjectFolderEvent(
+    handler: (payload: { folderPath: string; suggestedName?: string | null }) => void
+  ): Promise<() => void>;
   openAttachment(attachment: AttachmentMeta): Promise<string>;
   downloadAttachment(attachment: AttachmentMeta): Promise<string | null>;
   openMarhNoteLink(deepLink: string, wsFolderFallback?: string): Promise<string>;
@@ -239,6 +265,9 @@ export interface IPlatformAdapter {
       mode?: string;
       messageId?: string | null;
       toEmails?: string | null;
+      attachments?: LocalAttachmentInfo[];
+      initialSubject?: string | null;
+      initialBody?: string | null;
     }) => void
   ): Promise<() => void>;
   onComposeResetEvent(handler: () => void): Promise<() => void>;

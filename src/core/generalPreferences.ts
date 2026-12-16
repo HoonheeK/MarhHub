@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type React from "react";
 
-export type AppMenuId = "email" | "people" | "chat" | "file";
+export type AppMenuId = "email" | "people" | "chat" | "memo" | "file";
 export type AppThemeMode = "dark" | "light";
 export type EmailLangKey = "ko" | "ja" | "zh" | "latin";
 export type UiFontSizeLevel = "xs" | "sm" | "md" | "lg" | "xl";
@@ -105,6 +105,10 @@ export const APP_MENU_META: Record<
   chat: {
     label: "Chat",
     desc: "Zero-Server Email Chat (Isolated in chat.db)",
+  },
+  memo: {
+    label: "Memo",
+    desc: "Timestamped Email Memos & Linked Message Viewer",
   },
   file: {
     label: "File",
@@ -253,6 +257,7 @@ export const DEFAULT_APP_GENERAL_PREFERENCES: AppGeneralPreferences = {
     { id: "email", visible: true },
     { id: "people", visible: true },
     { id: "chat", visible: true },
+    { id: "memo", visible: true },
     { id: "file", visible: true },
   ],
   uiFontFamily: "system",
@@ -268,7 +273,7 @@ export const DEFAULT_APP_GENERAL_PREFERENCES: AppGeneralPreferences = {
 };
 
 export const APP_GENERAL_PREFS_STORAGE_KEY = "marhhub_app_general_prefs_v1";
-const ALL_MENU_IDS: AppMenuId[] = ["email", "people", "chat", "file"];
+const ALL_MENU_IDS: AppMenuId[] = ["email", "people", "chat", "memo", "file"];
 const ALL_FONT_SIZE_LEVELS: UiFontSizeLevel[] = ["xs", "sm", "md", "lg", "xl"];
 const ALL_FONT_SCALE_AREAS: UiFontScaleArea[] = UI_FONT_AREA_META.map((a) => a.id);
 
@@ -319,7 +324,16 @@ export function loadAppGeneralPreferences(): AppGeneralPreferences {
     }
     for (const id of ALL_MENU_IDS) {
       if (!seen.has(id)) {
-        normalizedItems.push({ id, visible: true });
+        if (id === "memo") {
+          const chatIdx = normalizedItems.findIndex((m) => m.id === "chat");
+          if (chatIdx >= 0) {
+            normalizedItems.splice(chatIdx + 1, 0, { id, visible: true });
+          } else {
+            normalizedItems.push({ id, visible: true });
+          }
+        } else {
+          normalizedItems.push({ id, visible: true });
+        }
       }
     }
     if (!normalizedItems.some((m) => m.visible)) {

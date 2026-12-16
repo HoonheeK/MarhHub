@@ -156,7 +156,9 @@ html[data-theme="light"] .text-slate-600 {
 html[data-theme="light"] .text-white:not(.bg-indigo-600):not(.bg-indigo-500):not(.bg-emerald-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-cyan-600):not(.bg-amber-600):not(.bg-blue-600):not(.bg-red-600):not(.bg-slate-600) {
   color: #0f172a;
 }
-html[data-theme="light"] .hover\:text-white:hover:not(.bg-indigo-600):not(.bg-rose-600):not(.hover\:bg-rose-600) {
+html[data-theme="light"] .hover\:text-white:hover:not(.bg-indigo-600):not(.bg-rose-600):not(.hover\:bg-rose-600),
+html[data-theme="light"] .hover\:text-slate-100:hover,
+html[data-theme="light"] .hover\:text-slate-200:hover {
   color: #0f172a !important;
 }
 html[data-theme="light"] .text-indigo-100,
@@ -203,8 +205,9 @@ html[data-theme="light"] .text-purple-300 {
 }
 html[data-theme="light"] .text-amber-200,
 html[data-theme="light"] .text-amber-300,
-html[data-theme="light"] .text-amber-300\/90 {
-  color: #b45309 !important;
+html[data-theme="light"] .text-amber-300\/90,
+html[data-theme="light"] .text-amber-300\/95 {
+  color: #92400e !important;
 }
 html[data-theme="light"] .text-rose-200,
 html[data-theme="light"] .text-rose-300,

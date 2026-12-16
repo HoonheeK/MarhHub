@@ -268,6 +268,7 @@ pub fn send_smtp_ssl_mail(
     subject: &str,
     body_text: &str,
     body_html: Option<&str>,
+    attachment_paths: &[String],
 ) -> Result<(), String> {
     if cfg.smtp_host.trim().is_empty() {
         return Err("SMTP host is not configured for this account.".to_string());
@@ -321,12 +322,47 @@ pub fn send_smtp_ssl_mail(
 
     let wrapped_text = wrap_b64(body_text.as_bytes());
     let html_trimmed = body_html.map(|h| h.trim()).filter(|h| !h.is_empty());
+    let valid_attachments: Vec<&String> = attachment_paths
+        .iter()
+        .filter(|p| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_file())
+        .collect();
 
-    let raw_data = if let Some(html) = html_trimmed {
-        let boundary = format!(
-            "----=_MarhHub_Alt_{}",
-            chrono::Utc::now().timestamp_millis()
+    let ts_ms = chrono::Utc::now().timestamp_millis();
+
+    let raw_data = if !valid_attachments.is_empty() {
+        let mixed_boundary = format!("----=_MarhHub_Mixed_{ts_ms}");
+        let mut msg = format!(
+            "From: <{from_email}>\r\nTo: {to_header}\r\n{cc_header}Subject: {encoded_subject}\r\nDate: {date_header}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{mixed_boundary}\"\r\n\r\n"
         );
+        if let Some(html) = html_trimmed {
+            let alt_boundary = format!("----=_MarhHub_Alt_{ts_ms}");
+            let wrapped_html = wrap_b64(html.as_bytes());
+            msg.push_str(&format!(
+                "--{mixed_boundary}\r\nContent-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n--{alt_boundary}\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_text}--{alt_boundary}\r\nContent-Type: text/html; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_html}--{alt_boundary}--\r\n"
+            ));
+        } else {
+            msg.push_str(&format!(
+                "--{mixed_boundary}\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_text}"
+            ));
+        }
+        for att_path in valid_attachments {
+            let p = std::path::Path::new(att_path.trim());
+            let file_bytes = std::fs::read(p)
+                .map_err(|e| format!("Failed to read attachment '{}': {e}", p.display()))?;
+            let fname = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment.bin");
+            let encoded_fname = format!("=?UTF-8?B?{}?=", B64.encode(fname.as_bytes()));
+            let wrapped_file = wrap_b64(&file_bytes);
+            msg.push_str(&format!(
+                "--{mixed_boundary}\r\nContent-Type: application/octet-stream; name=\"{encoded_fname}\"\r\nContent-Disposition: attachment; filename=\"{encoded_fname}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_file}"
+            ));
+        }
+        msg.push_str(&format!("--{mixed_boundary}--\r\n.\r\n"));
+        msg
+    } else if let Some(html) = html_trimmed {
+        let boundary = format!("----=_MarhHub_Alt_{ts_ms}");
         let wrapped_html = wrap_b64(html.as_bytes());
         format!(
             "From: <{from_email}>\r\nTo: {to_header}\r\n{cc_header}Subject: {encoded_subject}\r\nDate: {date_header}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_text}--{boundary}\r\nContent-Type: text/html; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_html}--{boundary}--\r\n.\r\n"

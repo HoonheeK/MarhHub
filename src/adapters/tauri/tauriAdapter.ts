@@ -19,6 +19,7 @@ import type {
   ContactExtractResult,
   ContactFolderRecord,
   ContactRecord,
+  EmailMemoRecord,
   FileIntakeRecord,
   FolderCounts,
   IntakeRequest,
@@ -101,6 +102,29 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     return await invoke<UnifiedMessage[]>("hub_list_thread_messages", {
       messageId,
     });
+  }
+
+  async listEmailMemos(messageId?: string, query?: string): Promise<EmailMemoRecord[]> {
+    return await invoke<EmailMemoRecord[]>("hub_list_email_memos", {
+      messageId: messageId ?? null,
+      query: query ?? null,
+    });
+  }
+
+  async upsertEmailMemo(
+    messageId: string,
+    content: string,
+    memoId?: string | null
+  ): Promise<EmailMemoRecord> {
+    return await invoke<EmailMemoRecord>("hub_upsert_email_memo", {
+      memoId: memoId ?? null,
+      messageId,
+      content,
+    });
+  }
+
+  async deleteEmailMemo(memoId: string): Promise<void> {
+    await invoke("hub_delete_email_memo", { memoId });
   }
 
   async getFolderCounts(): Promise<FolderCounts> {
@@ -248,6 +272,7 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
       bodyText: request.bodyText,
       bodyHtml: request.bodyHtml || null,
       draftId: request.draftId || null,
+      attachmentPaths: request.attachmentPaths && request.attachmentPaths.length > 0 ? request.attachmentPaths : null,
     });
   }
 
@@ -691,6 +716,78 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     return await invoke<string>("hub_reveal_in_mhzipy_or_explorer", { targetPath });
   }
 
+  async openInMhzipy(filePath: string, mode?: string): Promise<string> {
+    return await invoke<string>("hub_open_in_mhzipy", { filePath, mode: mode || null });
+  }
+
+  async exportMessageMarkdown(
+    suggestedFileName: string,
+    markdownContent: string,
+    openInMhzipy = true
+  ): Promise<string | null> {
+    return await invoke<string | null>("hub_export_message_markdown", {
+      suggestedFileName,
+      markdownContent,
+      openInMhzipy,
+    });
+  }
+
+  async takePendingComposePayload() {
+    return await invoke<{
+      attachments: Array<{ path: string; name: string; sizeBytes: number }>;
+      subject?: string | null;
+      body?: string | null;
+    } | null>("hub_take_pending_compose_payload");
+  }
+
+  async pickComposeAttachments() {
+    return await invoke<Array<{ path: string; name: string; sizeBytes: number }>>(
+      "hub_pick_compose_attachments"
+    );
+  }
+
+  async inspectLocalFiles(paths: string[]) {
+    if (!paths.length) return [];
+    return await invoke<Array<{ path: string; name: string; sizeBytes: number }>>(
+      "hub_inspect_local_files",
+      { paths }
+    );
+  }
+
+  async startFileDrag(filePath: string): Promise<boolean> {
+    return await invoke<boolean>("hub_start_file_drag", { filePath });
+  }
+
+  async onWindowFileDropEvent(
+    handler: (payload: { type: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void
+  ): Promise<() => void> {
+    const unlisten = await getCurrentWindow().onDragDropEvent((ev) => {
+      const p = ev.payload;
+      if (p.type === "enter") {
+        handler({ type: "enter", paths: p.paths || [] });
+      } else if (p.type === "drop") {
+        handler({ type: "drop", paths: p.paths || [] });
+      } else if (p.type === "over") {
+        handler({ type: "over", paths: [] });
+      } else {
+        handler({ type: "leave", paths: [] });
+      }
+    });
+    return unlisten;
+  }
+
+  async onRegisterProjectFolderEvent(
+    handler: (payload: { folderPath: string; suggestedName?: string | null }) => void
+  ): Promise<() => void> {
+    const unlisten = await listen<{ folderPath: string; suggestedName?: string | null }>(
+      "marhhub:register-project-folder",
+      (ev) => {
+        if (ev.payload?.folderPath) handler(ev.payload);
+      }
+    );
+    return unlisten;
+  }
+
   async openAttachment(attachment: AttachmentMeta): Promise<string> {
     return await invoke<string>("hub_open_attachment", {
       filePath: attachment.sourceLocalPath || null,
@@ -956,12 +1053,18 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
       mode?: string;
       messageId?: string | null;
       toEmails?: string | null;
+      attachments?: Array<{ path: string; name: string; sizeBytes: number }>;
+      initialSubject?: string | null;
+      initialBody?: string | null;
     }) => void
   ): Promise<() => void> {
     const unlisten = await listen<{
       mode?: string;
       messageId?: string | null;
       toEmails?: string | null;
+      attachments?: Array<{ path: string; name: string; sizeBytes: number }>;
+      initialSubject?: string | null;
+      initialBody?: string | null;
     }>("marhhub:compose-open", (ev) => handler(ev.payload || {}));
     return unlisten;
   }

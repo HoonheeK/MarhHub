@@ -1,13 +1,16 @@
 pub mod chat_db;
 pub mod db;
 pub mod intake;
+pub mod mhzipy_bridge;
+pub mod os_file_drag;
 pub mod outlook_local;
 pub mod vault;
 
 use chat_db::{ChatHourlyStats, ChatMessageRecord, ChatParticipant, ChatRoomRecord};
 use db::{
-    AttachmentMeta, AutoOrganizeResult, ConnectedAccount, FileIntakeRecord, FolderCounts,
-    MailFolder, MarhNoteProjectSummary, ProjectSpace, SyncOutboxSummary, UnifiedMessageRecord,
+    AttachmentMeta, AutoOrganizeResult, ConnectedAccount, EmailMemoRecord, FileIntakeRecord,
+    FolderCounts, MailFolder, MarhNoteProjectSummary, ProjectSpace, SyncOutboxSummary,
+    UnifiedMessageRecord,
 };
 use intake::{IntakeRequest, IntakeResult};
 use std::path::PathBuf;
@@ -1248,6 +1251,43 @@ async fn hub_list_thread_messages(
         .map_err(|e| format!("Task join error: {e}"))?
 }
 
+#[tauri::command]
+async fn hub_list_email_memos(
+    app: AppHandle,
+    message_id: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<EmailMemoRecord>, String> {
+    let db = collab_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        db::list_email_memos(&db, message_id.as_deref(), query.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn hub_upsert_email_memo(
+    app: AppHandle,
+    memo_id: Option<String>,
+    message_id: String,
+    content: String,
+) -> Result<EmailMemoRecord, String> {
+    let db = collab_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        db::upsert_email_memo(&db, memo_id.as_deref(), &message_id, &content)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn hub_delete_email_memo(app: AppHandle, memo_id: String) -> Result<(), String> {
+    let db = collab_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || db::delete_email_memo(&db, &memo_id))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
 fn percent_encode_query(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.bytes() {
@@ -1260,12 +1300,14 @@ fn percent_encode_query(input: &str) -> String {
     out
 }
 
-#[tauri::command]
-async fn hub_open_compose_window(
-    app: AppHandle,
+fn open_compose_window_internal(
+    app: &AppHandle,
     mode: String,
     message_id: Option<String>,
     to_emails: Option<String>,
+    attachments: Option<Vec<String>>,
+    initial_subject: Option<String>,
+    initial_body: Option<String>,
 ) -> Result<String, String> {
     let title = match mode.as_str() {
         "reply" => "Reply — MarhHub",
@@ -1274,6 +1316,14 @@ async fn hub_open_compose_window(
         "draft" => "Edit Draft — MarhHub",
         _ => "New Mail — MarhHub",
     };
+
+    let att_infos = attachments
+        .as_deref()
+        .map(mhzipy_bridge::build_local_attachment_infos)
+        .unwrap_or_default();
+    let has_payload = !att_infos.is_empty()
+        || initial_subject.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || initial_body.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
 
     // Fast path (<20ms): reuse pre-warmed hidden Compose window if available and not currently visible
     if let Some(warm_win) = app.get_webview_window("compose-warm") {
@@ -1286,10 +1336,14 @@ async fn hub_open_compose_window(
                     "mode": mode,
                     "messageId": message_id,
                     "toEmails": to_emails,
+                    "attachments": att_infos,
+                    "initialSubject": initial_subject,
+                    "initialBody": initial_body,
                 }),
             );
             let _ = warm_win.center();
             let _ = warm_win.show();
+            let _ = warm_win.unminimize();
             let _ = warm_win.set_focus();
             return Ok("compose-warm".to_string());
         }
@@ -1301,6 +1355,17 @@ async fn hub_open_compose_window(
         .unwrap_or(0);
     let label = format!("compose-{stamp}");
 
+    if has_payload {
+        mhzipy_bridge::set_pending_compose_payload(
+            &label,
+            mhzipy_bridge::PendingComposePayload {
+                attachments: att_infos,
+                subject: initial_subject,
+                body: initial_body,
+            },
+        );
+    }
+
     let mut url = format!("index.html?window=compose&mode={mode}");
     if let Some(mid) = message_id.filter(|s| !s.trim().is_empty()) {
         url.push_str(&format!("&msgId={}", percent_encode_query(mid.trim())));
@@ -1309,7 +1374,7 @@ async fn hub_open_compose_window(
         url.push_str(&format!("&to={}", percent_encode_query(to.trim())));
     }
 
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url)))
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(PathBuf::from(url)))
         .title(title)
         .inner_size(1040.0, 760.0)
         .min_inner_size(760.0, 560.0)
@@ -1324,8 +1389,73 @@ async fn hub_open_compose_window(
 }
 
 #[tauri::command]
-async fn hub_open_viewer_window(
+async fn hub_open_compose_window(
     app: AppHandle,
+    mode: String,
+    message_id: Option<String>,
+    to_emails: Option<String>,
+    attachments: Option<Vec<String>>,
+    initial_subject: Option<String>,
+    initial_body: Option<String>,
+) -> Result<String, String> {
+    open_compose_window_internal(
+        &app,
+        mode,
+        message_id,
+        to_emails,
+        attachments,
+        initial_subject,
+        initial_body,
+    )
+}
+
+#[tauri::command]
+fn hub_take_pending_compose_payload(window: Window) -> Option<mhzipy_bridge::PendingComposePayload> {
+    mhzipy_bridge::take_pending_compose_payload(window.label())
+}
+
+#[tauri::command]
+async fn hub_pick_compose_attachments(
+    app: AppHandle,
+) -> Result<Vec<mhzipy_bridge::LocalAttachmentInfo>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().blocking_pick_files();
+    let Some(files) = picked else {
+        return Ok(Vec::new());
+    };
+    let paths: Vec<String> = files
+        .into_iter()
+        .filter_map(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    Ok(mhzipy_bridge::build_local_attachment_infos(&paths))
+}
+
+#[tauri::command]
+fn hub_inspect_local_files(paths: Vec<String>) -> Vec<mhzipy_bridge::LocalAttachmentInfo> {
+    mhzipy_bridge::build_local_attachment_infos(&paths)
+}
+
+#[tauri::command]
+async fn hub_start_file_drag(app: AppHandle, file_path: String) -> Result<bool, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<bool, String>>();
+    let path_clone = file_path.clone();
+    app.run_on_main_thread(move || {
+        let res = os_file_drag::start_file_drag(&path_clone);
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("Failed to dispatch file drag on UI thread: {e}"))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|_| "File drag operation channel closed.".to_string())?
+    })
+    .await
+    .map_err(|e| format!("File drag join error: {e}"))?
+}
+
+fn open_viewer_window_internal(
+    app: &AppHandle,
     message_id: String,
     title_hint: Option<String>,
 ) -> Result<String, String> {
@@ -1346,7 +1476,7 @@ async fn hub_open_viewer_window(
         percent_encode_query(message_id.trim())
     );
 
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url)))
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(PathBuf::from(url)))
         .title(&clean_title)
         .inner_size(980.0, 760.0)
         .min_inner_size(640.0, 480.0)
@@ -1358,6 +1488,15 @@ async fn hub_open_viewer_window(
         .map_err(|e| format!("Failed to open email viewer window: {e}"))?;
 
     Ok(label)
+}
+
+#[tauri::command]
+async fn hub_open_viewer_window(
+    app: AppHandle,
+    message_id: String,
+    title_hint: Option<String>,
+) -> Result<String, String> {
+    open_viewer_window_internal(&app, message_id, title_hint)
 }
 
 #[tauri::command]
@@ -1810,7 +1949,9 @@ async fn hub_send_smtp_mail(
     body_text: String,
     body_html: Option<String>,
     draft_id: Option<String>,
+    attachment_paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    let att_paths = attachment_paths.unwrap_or_default();
     let account_provider = collab_db_path(&app)
         .ok()
         .and_then(|db| db::list_connected_accounts(&db).ok())
@@ -1827,6 +1968,7 @@ async fn hub_send_smtp_mail(
         let subject_clone = subject.clone();
         let body_clone = body_text.clone();
         let html_clone = body_html.clone();
+        let att_clone = att_paths.clone();
         tauri::async_runtime::spawn_blocking(move || {
             outlook_local::send_mail(
                 &from_clone,
@@ -1835,6 +1977,7 @@ async fn hub_send_smtp_mail(
                 &subject_clone,
                 &body_clone,
                 html_clone.as_deref(),
+                &att_clone,
             )
         })
         .await
@@ -1852,6 +1995,7 @@ async fn hub_send_smtp_mail(
         let subject_clone = subject.clone();
         let body_clone = body_text.clone();
         let html_clone = body_html.clone();
+        let att_clone = att_paths.clone();
         tauri::async_runtime::spawn_blocking(move || {
             naver_mail_caldav::send_smtp_ssl_mail(
                 &cfg,
@@ -1861,6 +2005,7 @@ async fn hub_send_smtp_mail(
                 &subject_clone,
                 &body_clone,
                 html_clone.as_deref(),
+                &att_clone,
             )
         })
         .await
@@ -2992,6 +3137,9 @@ async fn hub_export_message_pdf(
 }
 
 fn find_mhzipy_executable() -> Option<PathBuf> {
+    if let Some(reg_exe) = mhzipy_bridge::find_mhzipy_exe_from_registry() {
+        return Some(reg_exe);
+    }
     let mut candidates: Vec<PathBuf> = vec![
         PathBuf::from(r"C:\START\09_ProgDrill\Tauri\MHZipy\src-tauri\target\release\mhzipy.exe"),
         PathBuf::from(r"C:\START\09_ProgDrill\Tauri\MHZipy\src-tauri\target\debug\mhzipy.exe"),
@@ -3054,10 +3202,18 @@ fn hub_reveal_in_mhzipy_or_explorer(target_path: String) -> Result<String, Strin
         win_target.clone()
     };
 
-    // Prefer MHZipy (passes folder path directly so MHZipy navigates & expands FolderTree)
+    // Prefer MHZipy (passes --reveal for files so MHZipy opens folder & highlights file)
     if let Some(mhzipy_exe) = find_mhzipy_executable() {
-        if Command::new(&mhzipy_exe).arg(&folder_to_open).spawn().is_ok() {
-            return Ok(format!("Opened folder in MHZipy: {folder_to_open}"));
+        let spawn_res = if p.is_file() {
+            Command::new(&mhzipy_exe)
+                .arg("--reveal")
+                .arg(&win_target)
+                .spawn()
+        } else {
+            Command::new(&mhzipy_exe).arg(&folder_to_open).spawn()
+        };
+        if spawn_res.is_ok() {
+            return Ok(format!("Revealed in MHZipy: {win_target}"));
         }
     }
 
@@ -3144,6 +3300,83 @@ fn hub_open_attachment(
     {
         Err("Unsupported OS".to_string())
     }
+}
+
+#[tauri::command]
+fn hub_open_in_mhzipy(file_path: String, mode: Option<String>) -> Result<String, String> {
+    let win_path = file_path.trim().replace('/', "\\");
+    if win_path.is_empty() || !PathBuf::from(&win_path).exists() {
+        return Err(format!("File does not exist: {win_path}"));
+    }
+    let mhzipy_exe = find_mhzipy_executable()
+        .ok_or_else(|| "MHZipy executable not found. Please launch MHZipy once.".to_string())?;
+    let mut cmd = Command::new(&mhzipy_exe);
+    match mode.as_deref() {
+        Some("pdf") => {
+            cmd.arg("--pdf-viewer").arg(&win_path);
+        }
+        Some("markdown") | Some("md") => {
+            cmd.arg("--md-editor").arg(&win_path);
+        }
+        Some("image") => {
+            cmd.arg("--image-viewer").arg(&win_path);
+        }
+        Some("video") => {
+            cmd.arg("--video-player").arg(&win_path);
+        }
+        Some("zip") => {
+            cmd.arg("--zip").arg(&win_path);
+        }
+        Some("reveal") => {
+            cmd.arg("--reveal").arg(&win_path);
+        }
+        _ => {
+            cmd.arg(&win_path);
+        }
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch MHZipy: {e}"))?;
+    Ok(format!("Opened in MHZipy: {win_path}"))
+}
+
+#[tauri::command]
+async fn hub_export_message_markdown(
+    app: AppHandle,
+    suggested_file_name: String,
+    markdown_content: String,
+    open_in_mhzipy: bool,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let clean_name = sanitize_cache_filename(&suggested_file_name);
+    let default_name = if clean_name.to_ascii_lowercase().ends_with(".md") {
+        clean_name
+    } else {
+        format!("{clean_name}.md")
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("Markdown", &["md"])
+        .blocking_save_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path_buf = fp
+        .into_path()
+        .map_err(|e| format!("Invalid save path: {e}"))?;
+    std::fs::write(&path_buf, markdown_content.as_bytes())
+        .map_err(|e| format!("Failed to write Markdown file: {e}"))?;
+    let saved_str = path_buf.to_string_lossy().replace('/', "\\");
+    if open_in_mhzipy {
+        if let Some(mhzipy_exe) = find_mhzipy_executable() {
+            let _ = Command::new(&mhzipy_exe)
+                .arg("--md-editor")
+                .arg(&saved_str)
+                .spawn();
+        }
+    }
+    Ok(Some(saved_str))
 }
 
 #[tauri::command]
@@ -3723,6 +3956,35 @@ pub fn run() {
             db::init_collab_db(&db, &intake_root)?;
             chat_db::init_chat_db(&cdb)?;
 
+            mhzipy_bridge::register_marhhub_registry_info(&db);
+            mhzipy_bridge::write_marhhub_pid_file();
+            mhzipy_bridge::start_bridge_command_poller(app.handle().clone(), |app_h, cmd| {
+                match cmd.action.as_str() {
+                    "compose" => {
+                        let _ = open_compose_window_internal(
+                            app_h,
+                            "new".to_string(),
+                            None,
+                            None,
+                            cmd.attachments,
+                            cmd.subject,
+                            cmd.body,
+                        );
+                    }
+                    "open_message" => {
+                        if let Some(mid) = cmd.message_id {
+                            let _ = open_viewer_window_internal(app_h, mid, cmd.subject);
+                        }
+                    }
+                    "register_project" => {
+                        if let Some(fp) = cmd.folder_path {
+                            mhzipy_bridge::emit_register_project(app_h, &fp, cmd.suggested_name);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+
             let show_i = MenuItem::with_id(app, "show", "Open MarhHub", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit MarhHub", true, None::<&str>)?;
@@ -3886,6 +4148,10 @@ pub fn run() {
             hub_reset_auto_organized,
             hub_get_message_by_id,
             hub_open_compose_window,
+            hub_take_pending_compose_payload,
+            hub_pick_compose_attachments,
+            hub_inspect_local_files,
+            hub_start_file_drag,
             hub_open_viewer_window,
             hub_open_preferences_window,
             hub_emit_preferences_updated,
@@ -3931,6 +4197,9 @@ pub fn run() {
             hub_prune_old_mail_cache,
             hub_insert_message,
             hub_list_thread_messages,
+            hub_list_email_memos,
+            hub_upsert_email_memo,
+            hub_delete_email_memo,
             hub_execute_intake,
             hub_list_intake_records,
             hub_lookup_file_provenance,
@@ -3955,6 +4224,8 @@ pub fn run() {
             hub_test_outlook_local_connection,
             hub_sync_outlook_local,
             hub_reveal_in_mhzipy_or_explorer,
+            hub_open_in_mhzipy,
+            hub_export_message_markdown,
             hub_open_attachment,
             hub_download_attachment,
             hub_open_marhnote_link,

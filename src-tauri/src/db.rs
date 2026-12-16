@@ -94,6 +94,22 @@ pub struct UnifiedMessageRecord {
     pub conversation_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailMemoRecord {
+    pub id: String,
+    pub message_id: String,
+    pub content: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_subject: String,
+    pub message_sender_name: String,
+    pub message_sender_address: String,
+    pub message_received_at: String,
+    pub message_triage_folder: String,
+    pub message_provider: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderCounts {
@@ -407,6 +423,20 @@ pub fn init_collab_db(db_path: &Path, default_intake_base: &Path) -> Result<(), 
             updated_at TEXT NOT NULL,
             deleted_at TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS email_memos (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_email_memos_message_id
+            ON email_memos(message_id) WHERE deleted_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_email_memos_updated_at
+            ON email_memos(updated_at DESC) WHERE deleted_at IS NULL;
 
         CREATE INDEX IF NOT EXISTS idx_intake_hash ON file_intake_records(sha256_hash);
         CREATE INDEX IF NOT EXISTS idx_intake_path ON file_intake_records(saved_file_path);
@@ -4667,4 +4697,181 @@ pub fn list_thread_messages(
     result.sort_by(|a, b| a.received_at.cmp(&b.received_at));
     result.truncate(100);
     Ok(result)
+}
+
+pub fn list_email_memos(
+    db_path: &Path,
+    message_id: Option<&str>,
+    query: Option<&str>,
+) -> Result<Vec<EmailMemoRecord>, String> {
+    let conn = open_wal_connection(db_path)?;
+    let msg_filter = message_id.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let q_filter = query
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let sql = if msg_filter.is_some() {
+        "SELECT em.id, em.message_id, em.content, em.created_at, em.updated_at,
+                COALESCE(m.subject, '(Deleted Email)'),
+                COALESCE(m.sender_name, ''),
+                COALESCE(m.sender_address, ''),
+                COALESCE(m.received_at, ''),
+                COALESCE(m.triage_folder, 'inbox'),
+                COALESCE(m.provider, 'custom-mail')
+         FROM email_memos em
+         LEFT JOIN unified_messages m ON m.id = em.message_id AND m.deleted_at IS NULL
+         WHERE em.deleted_at IS NULL AND em.message_id = ?1
+         ORDER BY em.created_at DESC"
+    } else {
+        "SELECT em.id, em.message_id, em.content, em.created_at, em.updated_at,
+                COALESCE(m.subject, '(Deleted Email)'),
+                COALESCE(m.sender_name, ''),
+                COALESCE(m.sender_address, ''),
+                COALESCE(m.received_at, ''),
+                COALESCE(m.triage_folder, 'inbox'),
+                COALESCE(m.provider, 'custom-mail')
+         FROM email_memos em
+         LEFT JOIN unified_messages m ON m.id = em.message_id AND m.deleted_at IS NULL
+         WHERE em.deleted_at IS NULL
+         ORDER BY em.updated_at DESC
+         LIMIT 500"
+    };
+
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<EmailMemoRecord> {
+        Ok(EmailMemoRecord {
+            id: r.get(0)?,
+            message_id: r.get(1)?,
+            content: r.get(2)?,
+            created_at: r.get(3)?,
+            updated_at: r.get(4)?,
+            message_subject: r.get(5)?,
+            message_sender_name: r.get(6)?,
+            message_sender_address: r.get(7)?,
+            message_received_at: r.get(8)?,
+            message_triage_folder: r.get(9)?,
+            message_provider: r.get(10)?,
+        })
+    };
+
+    let mut out = Vec::new();
+    if let Some(mid) = msg_filter {
+        let rows = stmt
+            .query_map(params![mid], map_row)
+            .map_err(|e| e.to_string())?;
+        for rec in rows.flatten() {
+            out.push(rec);
+        }
+    } else {
+        let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+        for rec in rows.flatten() {
+            if let Some(ref q) = q_filter {
+                let hay = format!(
+                    "{} {} {} {}",
+                    rec.content,
+                    rec.message_subject,
+                    rec.message_sender_name,
+                    rec.message_sender_address
+                )
+                .to_lowercase();
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+            out.push(rec);
+        }
+    }
+    Ok(out)
+}
+
+pub fn upsert_email_memo(
+    db_path: &Path,
+    memo_id: Option<&str>,
+    message_id: &str,
+    content: &str,
+) -> Result<EmailMemoRecord, String> {
+    let trimmed_content = content.trim();
+    if trimmed_content.is_empty() {
+        return Err("Memo content cannot be empty.".to_string());
+    }
+    let mid = message_id.trim();
+    if mid.is_empty() {
+        return Err("Message ID is required.".to_string());
+    }
+
+    let conn = open_wal_connection(db_path)?;
+    let now_local = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let final_id = memo_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "memo-{}",
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            )
+        });
+
+    let existing_created: Option<String> = conn
+        .query_row(
+            "SELECT created_at FROM email_memos WHERE id = ?1",
+            params![final_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let created_at = existing_created.unwrap_or_else(|| now_local.clone());
+
+    conn.execute(
+        "INSERT INTO email_memos (id, message_id, content, created_at, updated_at, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL)
+         ON CONFLICT(id) DO UPDATE SET
+             content = excluded.content,
+             updated_at = excluded.updated_at,
+             deleted_at = NULL",
+        params![final_id, mid, trimmed_content, created_at, now_local],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT em.id, em.message_id, em.content, em.created_at, em.updated_at,
+                    COALESCE(m.subject, '(Deleted Email)'),
+                    COALESCE(m.sender_name, ''),
+                    COALESCE(m.sender_address, ''),
+                    COALESCE(m.received_at, ''),
+                    COALESCE(m.triage_folder, 'inbox'),
+                    COALESCE(m.provider, 'custom-mail')
+             FROM email_memos em
+             LEFT JOIN unified_messages m ON m.id = em.message_id AND m.deleted_at IS NULL
+             WHERE em.id = ?1
+             LIMIT 1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    stmt.query_row(params![final_id], |r| {
+        Ok(EmailMemoRecord {
+            id: r.get(0)?,
+            message_id: r.get(1)?,
+            content: r.get(2)?,
+            created_at: r.get(3)?,
+            updated_at: r.get(4)?,
+            message_subject: r.get(5)?,
+            message_sender_name: r.get(6)?,
+            message_sender_address: r.get(7)?,
+            message_received_at: r.get(8)?,
+            message_triage_folder: r.get(9)?,
+            message_provider: r.get(10)?,
+        })
+    })
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_email_memo(db_path: &Path, memo_id: &str) -> Result<(), String> {
+    let conn = open_wal_connection(db_path)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE email_memos SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![memo_id.trim(), now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }

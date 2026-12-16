@@ -25,7 +25,7 @@ import type {
   UnifiedMessage,
 } from "./models";
 
-export type ActiveTab = "inbox" | "contacts" | "provenance";
+export type ActiveTab = "inbox" | "contacts" | "memo" | "provenance";
 export type CommChannelView = "email" | "chat";
 
 export interface UndoableAction {
