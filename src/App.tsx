@@ -50,6 +50,7 @@ import {
 } from "./core/updater";
 import { CopyableErrorBox } from "./ui/CopyableErrorBox";
 import { StandaloneMailRulesWindow } from "./ui/StandaloneMailRulesWindow";
+import { StandaloneSyncLogWindow } from "./ui/StandaloneSyncLogWindow";
 import { StandaloneThreadFlowWindow } from "./ui/StandaloneThreadFlowWindow";
 import { StandaloneTriageLabWindow } from "./ui/StandaloneTriageLabWindow";
 import { ProviderBadge } from "./ui/ProviderBadge";
@@ -78,6 +79,7 @@ export const App: React.FC = () => {
   const mailRulesInitialSeedMsgId = urlParams.get("seedMsgId");
   const isThreadFlowWindow = urlParams.get("window") === "thread-flow";
   const threadFlowInitialMsgId = urlParams.get("msgId");
+  const isSyncLogWindow = urlParams.get("window") === "sync-log";
   const composeMsgId = urlParams.get("msgId");
   const prefInitialSection = (urlParams.get("section") as PrefSection) || "general";
   const prefInitialSubTab = (urlParams.get("subtab") as EmailPrefSubTab) || "general";
@@ -179,7 +181,8 @@ export const App: React.FC = () => {
     !isPreferencesWindow &&
     !isTriageLabWindow &&
     !isMailRulesWindow &&
-    !isThreadFlowWindow;
+    !isThreadFlowWindow &&
+    !isSyncLogWindow;
 
   useEffect(() => {
     if (!isMainWindow || !initialized) return;
@@ -609,6 +612,23 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isComposeWindow, isViewerWindow, isPreferencesWindow, isDesktop, adapter, setProjectModalOpen, setAccountModalOpen, performUndo, performRedo]);
 
+  // Listen for Stop Sync requests from the modeless Sync Activity window
+  useEffect(() => {
+    if (!isMainWindow) return;
+    let unlisten: (() => void) | null = null;
+    adapter
+      .onSyncLogStopEvent(() => {
+        stopSync();
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isMainWindow, adapter, stopSync]);
+
   // Close brand menu / sync menu on outside click
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -688,18 +708,15 @@ export const App: React.FC = () => {
     if (target.closest("button, input, select, a, [data-no-drag='true']")) {
       return;
     }
-    headerDragStartRef.current = { x: e.clientX, y: e.clientY, dragged: false };
+    if (e.detail === 2) {
+      e.preventDefault();
+      void handleToggleMaximize();
+      return;
+    }
+    void adapter.startWindowDragging();
   };
 
-  const handleHeaderMouseMove = (e: React.MouseEvent<HTMLElement>) => {
-    if (!isDesktop || !headerDragStartRef.current || headerDragStartRef.current.dragged) return;
-    const dx = Math.abs(e.clientX - headerDragStartRef.current.x);
-    const dy = Math.abs(e.clientY - headerDragStartRef.current.y);
-    if (dx > 4 || dy > 4) {
-      headerDragStartRef.current.dragged = true;
-      adapter.startWindowDragging();
-    }
-  };
+  const handleHeaderMouseMove = (_e: React.MouseEvent<HTMLElement>) => {};
 
   const handleHeaderMouseUp = () => {
     headerDragStartRef.current = null;
@@ -715,6 +732,10 @@ export const App: React.FC = () => {
     headerDragStartRef.current = null;
     handleToggleMaximize();
   };
+
+  if (isSyncLogWindow) {
+    return <StandaloneSyncLogWindow />;
+  }
 
   if (isThreadFlowWindow) {
     return (
@@ -1106,6 +1127,18 @@ export const App: React.FC = () => {
                     </div>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncMenuOpen(false);
+                    void adapter.openSyncLogWindow().catch(() => {});
+                  }}
+                  className="w-full rounded-lg px-2.5 py-1.5 flex items-center gap-2 text-indigo-300 hover:bg-slate-800 transition cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Open Sync Activity Window</span>
+                </button>
 
                 <div className="my-1 border-t border-slate-800" />
                 <div className="px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">

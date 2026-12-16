@@ -4,6 +4,13 @@ import { executeMailRules, loadMailRuleConfig } from "./mailRules";
 import { syncConnectedAccount } from "../connectors/externalSync";
 import { formatErrorDetail, type AppErrorRecord } from "./errorUtils";
 import { loadEmailPreferences } from "./emailPreferences";
+import {
+  nowHms,
+  saveSyncLogSnapshot,
+  type SyncAccountProgress,
+  type SyncLogLevel,
+  type SyncSessionSnapshot,
+} from "./syncLog";
 import type {
   ConnectedAccount,
   FileIntakeRecord,
@@ -454,6 +461,81 @@ export const useHubStore = create<HubState>((set, get) => ({
     }
     const adapter = getPlatformAdapter();
     set({ busy: true, syncCancelRequested: false, syncProgress: null, lastError: null });
+
+    const runId = `sync-${Date.now()}`;
+    let entrySeq = 0;
+    const accProgressList: SyncAccountProgress[] = accounts.map((a) => {
+      const isTarget = targetAccounts.some((t) => t.id === a.id);
+      return {
+        accountId: a.id,
+        label: a.displayName || a.email || a.id,
+        email: a.email,
+        provider: a.provider,
+        status: isTarget ? "pending" : "skipped",
+        fetchedCount: 0,
+        newCount: 0,
+        remainingCount: 0,
+        batchCount: 0,
+      };
+    });
+
+    const snapshot: SyncSessionSnapshot = {
+      runId,
+      startedAt: nowHms(),
+      finishedAt: null,
+      isRunning: true,
+      wasCancelled: false,
+      summary: `Syncing ${targetAccounts.length} account(s)...`,
+      totalFetched: 0,
+      totalNew: 0,
+      accounts: accProgressList,
+      entries: [],
+    };
+
+    const publishSnapshot = () => {
+      const copy: SyncSessionSnapshot = {
+        ...snapshot,
+        accounts: snapshot.accounts.map((a) => ({ ...a })),
+        entries: [...snapshot.entries],
+      };
+      saveSyncLogSnapshot(copy);
+      void adapter.emitSyncLogUpdated(copy);
+    };
+
+    const pushLog = (
+      level: SyncLogLevel,
+      message: string,
+      opts?: { accountId?: string; accountLabel?: string; provider?: string; detail?: string }
+    ) => {
+      snapshot.entries.push({
+        id: `${runId}-${++entrySeq}`,
+        timestamp: nowHms(),
+        level,
+        message,
+        accountId: opts?.accountId,
+        accountLabel: opts?.accountLabel,
+        provider: opts?.provider,
+        detail: opts?.detail,
+      });
+      publishSnapshot();
+    };
+
+    pushLog(
+      "info",
+      `Started mail sync for ${targetAccounts.length} of ${accounts.length} account(s).`
+    );
+    for (const skipped of accProgressList.filter((a) => a.status === "skipped")) {
+      pushLog("info", `Skipped (disabled in Sync menu).`, {
+        accountId: skipped.accountId,
+        accountLabel: skipped.label,
+        provider: skipped.provider,
+      });
+    }
+
+    if (!silent) {
+      void adapter.openSyncLogWindow().catch(() => {});
+    }
+
     try {
       let totalFetched = 0;
       let totalNew = 0;
@@ -461,7 +543,31 @@ export const useHubStore = create<HubState>((set, get) => ({
       const errors: string[] = [];
 
       for (const acc of targetAccounts) {
-        if (get().syncCancelRequested) break;
+        const accProg = accProgressList.find((p) => p.accountId === acc.id)!;
+        if (get().syncCancelRequested) {
+          accProg.status = "stopped";
+          pushLog("warn", `Skipped remaining sync (stopped by user).`, {
+            accountId: acc.id,
+            accountLabel: accProg.label,
+            provider: acc.provider,
+          });
+          continue;
+        }
+        accProg.status = "syncing";
+        const methodDesc =
+          acc.provider === "outlook-local"
+            ? "Connecting to Classic Outlook COM (Inbox, Sent, Drafts, Archive + inline image repair)..."
+            : acc.provider === "ms-graph"
+            ? "Connecting to Microsoft Graph API..."
+            : acc.provider === "naver-works"
+            ? "Connecting to Naver Works API..."
+            : "Connecting to mail server (IMAPS / POP3S — Inbox, Sent, Drafts, Archive)...";
+        pushLog("step", methodDesc, {
+          accountId: acc.id,
+          accountLabel: accProg.label,
+          provider: acc.provider,
+        });
+
         let accSucceeded = false;
         let batches = 0;
         const maxBatches = 40; // Up to 2,000 messages per continuous catch-up run
@@ -469,6 +575,7 @@ export const useHubStore = create<HubState>((set, get) => ({
         try {
           while (!get().syncCancelRequested && batches < maxBatches) {
             batches++;
+            accProg.batchCount = batches;
             set({
               syncProgress: {
                 accountName: acc.displayName,
@@ -476,12 +583,36 @@ export const useHubStore = create<HubState>((set, get) => ({
                 remaining: get().syncProgress?.remaining || 0,
               },
             });
+            if (batches > 1) {
+              pushLog("step", `Fetching batch #${batches}...`, {
+                accountId: acc.id,
+                accountLabel: accProg.label,
+                provider: acc.provider,
+              });
+            }
             const outcome = await syncConnectedAccount(adapter, acc);
             totalFetched += outcome.fetchedCount;
             totalNew += outcome.newCount;
+            accProg.fetchedCount += outcome.fetchedCount;
+            accProg.newCount += outcome.newCount;
+            accProg.remainingCount = outcome.remainingCount || 0;
+            snapshot.totalFetched = totalFetched;
+            snapshot.totalNew = totalNew;
             accSucceeded = true;
 
             const remaining = outcome.remainingCount || 0;
+            pushLog(
+              outcome.newCount > 0 ? "success" : "info",
+              `Batch #${batches}: fetched ${outcome.fetchedCount}, new ${outcome.newCount}${
+                remaining > 0 ? ` (${remaining} remaining)` : ""
+              }.`,
+              {
+                accountId: acc.id,
+                accountLabel: accProg.label,
+                provider: acc.provider,
+              }
+            );
+
             const [messages, folderCounts, mailFolders] = await Promise.all([
               adapter.listMessages(get().folderFilter, get().providerFilter, get().searchQuery),
               adapter.getFolderCounts(),
@@ -503,9 +634,40 @@ export const useHubStore = create<HubState>((set, get) => ({
               break;
             }
           }
-          if (accSucceeded) succeeded++;
+          if (get().syncCancelRequested) {
+            accProg.status = "stopped";
+            pushLog("warn", `Paused by user after ${accProg.batchCount} batch(es) (+${accProg.newCount} new).`, {
+              accountId: acc.id,
+              accountLabel: accProg.label,
+              provider: acc.provider,
+            });
+          } else if (accSucceeded) {
+            succeeded++;
+            accProg.status = "done";
+            pushLog(
+              "success",
+              accProg.newCount > 0
+                ? `Completed: +${accProg.newCount} new (${accProg.fetchedCount} fetched).`
+                : `Up to date (0 new messages).`,
+              {
+                accountId: acc.id,
+                accountLabel: accProg.label,
+                provider: acc.provider,
+              }
+            );
+          }
         } catch (accErr: unknown) {
-          errors.push(`[${acc.displayName}] ${formatErrorDetail(accErr)}`);
+          const detail = formatErrorDetail(accErr);
+          const firstLine = detail.split(/\r?\n/)[0] || detail;
+          accProg.status = "error";
+          accProg.error = firstLine;
+          errors.push(`[${acc.displayName}] ${detail}`);
+          pushLog("error", `Failed: ${firstLine}`, {
+            accountId: acc.id,
+            accountLabel: accProg.label,
+            provider: acc.provider,
+            detail,
+          });
         }
       }
 
@@ -530,6 +692,7 @@ export const useHubStore = create<HubState>((set, get) => ({
             ruleCfg.autoApplyGlobal &&
             ruleCfg.rules.some((r) => r.enabled && r.autoApplyOnSync)
           ) {
+            pushLog("step", "Evaluating auto-apply Mail Rules on Inbox...");
             const inboxMsgs = await adapter.listMessages("inbox");
             const summary = await executeMailRules(ruleCfg.rules, inboxMsgs, adapter, {
               onlyAutoApply: true,
@@ -538,11 +701,32 @@ export const useHubStore = create<HubState>((set, get) => ({
             if (summary.matchedCount > 0) {
               await get().refreshMailWorkspace();
             }
+            pushLog(
+              "info",
+              `Mail Rules evaluated: ${summary.matchedCount} matched, ${summary.movedCount} moved.`
+            );
           }
-        } catch {
-          // do not fail sync if rule evaluation throws
+        } catch (ruleErr: unknown) {
+          pushLog("warn", `Mail Rules evaluation skipped: ${formatErrorDetail(ruleErr)}`);
         }
       }
+
+      const finalSummary = wasCancelled
+        ? `Sync stopped by user — +${totalNew} new (${succeeded}/${targetAccounts.length} accounts completed).`
+        : errors.length > 0
+        ? `Completed with ${errors.length} error(s) — +${totalNew} new (${succeeded}/${targetAccounts.length} accounts succeeded).`
+        : totalNew > 0
+        ? `Completed — +${totalNew} new message(s) across ${succeeded}/${targetAccounts.length} account(s).`
+        : `Up to date — 0 new messages (${succeeded}/${targetAccounts.length} accounts checked).`;
+
+      snapshot.isRunning = false;
+      snapshot.wasCancelled = wasCancelled;
+      snapshot.finishedAt = nowHms();
+      snapshot.summary = finalSummary;
+      pushLog(
+        errors.length > 0 ? "error" : wasCancelled ? "warn" : "success",
+        finalSummary
+      );
 
       if (errors.length > 0 && !silent) {
         get().reportError(
@@ -562,6 +746,11 @@ export const useHubStore = create<HubState>((set, get) => ({
         );
       }
     } finally {
+      if (snapshot.isRunning) {
+        snapshot.isRunning = false;
+        snapshot.finishedAt = nowHms();
+        publishSnapshot();
+      }
       set({ busy: false, syncProgress: null, syncCancelRequested: false });
     }
   },

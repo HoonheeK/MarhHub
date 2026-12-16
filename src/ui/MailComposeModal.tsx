@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignLeft,
   Bold,
+  Check,
   Copy,
   Eraser,
   ExternalLink,
@@ -97,6 +98,50 @@ function parseAddressList(raw: string): string[] {
     .split(/[;,]/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+function formatRecipientWithDisplayName(
+  rawEntry: string,
+  contactNameByEmail: Map<string, string>,
+  fallbackNameByEmail?: Map<string, string>
+): string {
+  const trimmed = rawEntry.trim();
+  if (!trimmed) return "";
+
+  const angleMatch = trimmed.match(/^(.*?)<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
+  let displayName = "";
+  let email = "";
+
+  if (angleMatch) {
+    displayName = angleMatch[1].trim().replace(/^["']|["']$/g, "").trim();
+    email = angleMatch[2].trim();
+  } else {
+    const emailMatch = trimmed.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    if (!emailMatch) return trimmed;
+    email = emailMatch[0].trim();
+  }
+
+  const emailLower = email.toLowerCase();
+  // Never repeat email as display name ("foo@bar.com <foo@bar.com>")
+  if (!displayName || displayName.toLowerCase() === emailLower) {
+    const lookedUp =
+      contactNameByEmail.get(emailLower) ||
+      fallbackNameByEmail?.get(emailLower) ||
+      "";
+    if (lookedUp && lookedUp.toLowerCase() !== emailLower) {
+      displayName = lookedUp;
+    } else {
+      displayName = "";
+    }
+  }
+
+  if (!displayName) {
+    return email;
+  }
+  const safeName = /[,;"]/.test(displayName)
+    ? `"${displayName.replace(/"/g, '\\"')}"`
+    : displayName;
+  return `${safeName} <${email}>`;
 }
 
 function escapeHtml(text: string): string {
@@ -1176,18 +1221,76 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
     }
   };
 
+  const [copiedRecipientField, setCopiedRecipientField] = useState<"to" | "cc" | null>(null);
+
+  const contactNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of peopleContacts) {
+      const em = (c.email || "").trim().toLowerCase();
+      const nm = (c.name || "").trim();
+      if (em && nm && nm.toLowerCase() !== em) {
+        map.set(em, nm);
+      }
+    }
+    return map;
+  }, [peopleContacts]);
+
+  const fallbackNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    if (originalMessage?.senderAddress && originalMessage?.senderName) {
+      const em = originalMessage.senderAddress.trim().toLowerCase();
+      const nm = originalMessage.senderName.trim();
+      if (em && nm && nm.toLowerCase() !== em && !/^to:\s*/i.test(nm)) {
+        map.set(em, nm);
+      }
+    }
+    return map;
+  }, [originalMessage]);
+
+  const formatAddressesForExternal = (raw: string): string[] => {
+    return parseAddressList(raw)
+      .map((entry) =>
+        formatRecipientWithDisplayName(entry, contactNameByEmail, fallbackNameByEmail)
+      )
+      .filter((s) => s.length > 0);
+  };
+
+  const handleCopyRecipients = async (field: "to" | "cc") => {
+    const formatted = formatAddressesForExternal(field === "to" ? toField : ccField);
+    if (formatted.length === 0) return;
+    try {
+      await adapter.copyToClipboard(formatted.join("; "));
+      setCopiedRecipientField(field);
+      window.setTimeout(() => {
+        setCopiedRecipientField((cur) => (cur === field ? null : cur));
+      }, 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const handleOpenMailto = () => {
-    const toList = parseAddressList(toField);
-    const ccList = parseAddressList(ccField);
+    const toList = formatAddressesForExternal(toField);
+    const ccList = formatAddressesForExternal(ccField);
     const finalPlain =
       composeFormat === "html"
         ? wysiwygRef.current?.innerText?.trim() || plainBody
         : plainBody;
-    const params = new URLSearchParams();
-    if (ccList.length > 0) params.set("cc", ccList.join(","));
-    params.set("subject", subject.trim());
-    params.set("body", finalPlain);
-    const url = `mailto:${encodeURIComponent(toList.join(","))}?${params.toString()}`;
+    const queryParts: string[] = [];
+    if (ccList.length > 0) {
+      queryParts.push(`cc=${ccList.map((a) => encodeURIComponent(a)).join(",")}`);
+    }
+    if (subject.trim()) {
+      queryParts.push(`subject=${encodeURIComponent(subject.trim())}`);
+    }
+    if (finalPlain) {
+      queryParts.push(`body=${encodeURIComponent(finalPlain)}`);
+    }
+    const toPart = toList.map((a) => encodeURIComponent(a)).join(",");
+    const url =
+      queryParts.length > 0
+        ? `mailto:${toPart}?${queryParts.join("&")}`
+        : `mailto:${toPart}`;
     adapter.openExternalUrl(url);
   };
 
@@ -1320,7 +1423,7 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-          <div className="grid grid-cols-[60px_1fr] items-start gap-2">
+          <div className="grid grid-cols-[60px_1fr_auto] items-start gap-1.5">
             <label className="text-xs font-medium text-slate-400 pt-1.5">To</label>
             <PeopleRecipientInput
               label="To"
@@ -1330,9 +1433,22 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
               autoFocus={mode === "new" || mode === "forward"}
               placeholder="Search People or type email..."
             />
+            <button
+              type="button"
+              disabled={parseAddressList(toField).length === 0}
+              onClick={() => void handleCopyRecipients("to")}
+              className="mt-0.5 p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+              title={`Copy all To addresses (${parseAddressList(toField).length})`}
+            >
+              {copiedRecipientField === "to" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
 
-          <div className="grid grid-cols-[38px_1fr] items-start gap-2">
+          <div className="grid grid-cols-[38px_1fr_auto] items-start gap-1.5">
             <label className="text-xs font-medium text-slate-400 pt-1.5">Cc</label>
             <PeopleRecipientInput
               label="Cc"
@@ -1341,6 +1457,19 @@ export const MailComposeModal: React.FC<MailComposeModalProps> = ({
               contacts={peopleContacts}
               placeholder="Search People or type Cc..."
             />
+            <button
+              type="button"
+              disabled={parseAddressList(ccField).length === 0}
+              onClick={() => void handleCopyRecipients("cc")}
+              className="mt-0.5 p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+              title={`Copy all Cc addresses (${parseAddressList(ccField).length})`}
+            >
+              {copiedRecipientField === "cc" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
         </div>
 

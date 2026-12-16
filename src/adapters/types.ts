@@ -219,6 +219,11 @@ export interface IPlatformAdapter {
   onThreadFlowSelectMessageEvent(
     handler: (payload: { messageId: string; folderId: string }) => void
   ): Promise<() => void>;
+  openSyncLogWindow(): Promise<boolean>;
+  emitSyncLogUpdated(payload: unknown): Promise<void>;
+  onSyncLogUpdatedEvent(handler: (payload: unknown) => void): Promise<() => void>;
+  emitSyncLogStop(): Promise<void>;
+  onSyncLogStopEvent(handler: () => void): Promise<() => void>;
   closeCurrentWindow(): Promise<void>;
   onMailSentEvent(handler: () => void): Promise<() => void>;
   onDraftRemoteSyncEvent(

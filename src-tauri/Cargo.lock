@@ -2676,7 +2676,7 @@ checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "marhhub"
-version = "0.4.3"
+version = "0.4.5"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

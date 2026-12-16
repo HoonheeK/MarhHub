@@ -128,10 +128,12 @@ export const MailThreadFlowModal: React.FC<MailThreadFlowModalProps> = ({
   const [showInferredNodes, setShowInferredNodes] = useState(true);
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
   const [isMaximized, setIsMaximized] = useState(false);
+  const [modalFullscreen, setModalFullscreen] = useState(false);
   const [quotedByMsgId, setQuotedByMsgId] = useState<Map<string, ExtractedQuote>>(
     () => new Map()
   );
   const flowListRef = useRef<HTMLDivElement>(null);
+  const headerDragStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
 
   const toggleCompactFlow = useCallback(() => {
     setCompactFlow((prev) => {
@@ -494,19 +496,37 @@ export const MailThreadFlowModal: React.FC<MailThreadFlowModalProps> = ({
     if (target?.closest("button, input, select, a, [data-no-drag='true']")) {
       return;
     }
+    if (e.detail === 2) {
+      e.preventDefault();
+      void adapter
+        .toggleMaximizeWindow()
+        .then((next) => setIsMaximized(next))
+        .catch(() => {});
+      return;
+    }
     void adapter.startWindowDragging();
   };
 
+  const handleHeaderMouseMove = (_e: React.MouseEvent<HTMLDivElement>) => {};
+
+  const handleHeaderMouseUp = () => {
+    headerDragStartRef.current = null;
+  };
+
   const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!standalone || !isDesktop) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest("button, input, select, a, [data-no-drag='true']")) {
       return;
     }
-    void adapter
-      .toggleMaximizeWindow()
-      .then((next) => setIsMaximized(next))
-      .catch(() => {});
+    headerDragStartRef.current = null;
+    if (standalone && isDesktop) {
+      void adapter
+        .toggleMaximizeWindow()
+        .then((next) => setIsMaximized(next))
+        .catch(() => {});
+    } else {
+      setModalFullscreen((prev) => !prev);
+    }
   };
 
   const panel = (
@@ -514,12 +534,17 @@ export const MailThreadFlowModal: React.FC<MailThreadFlowModalProps> = ({
       className={
         standalone
           ? "h-screen w-screen bg-slate-900 flex flex-col overflow-hidden text-slate-100"
+          : modalFullscreen
+          ? "w-screen h-screen bg-slate-900 flex flex-col overflow-hidden text-slate-100"
           : "w-[95vw] max-w-6xl h-[86vh] rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl flex flex-col overflow-hidden text-slate-100"
       }
     >
       {/* Header / Frameless Title Bar */}
       <div
         onMouseDown={handleHeaderMouseDown}
+        onMouseMove={handleHeaderMouseMove}
+        onMouseUp={handleHeaderMouseUp}
+        onMouseLeave={handleHeaderMouseUp}
         onDoubleClick={handleHeaderDoubleClick}
         className="shrink-0 px-5 py-3 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 select-none"
       >

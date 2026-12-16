@@ -1094,6 +1094,17 @@ export class WebPlatformAdapter implements IPlatformAdapter {
   async onThreadFlowSelectMessageEvent(): Promise<() => void> {
     return () => {};
   }
+  async openSyncLogWindow(): Promise<boolean> {
+    return false;
+  }
+  async emitSyncLogUpdated(): Promise<void> {}
+  async onSyncLogUpdatedEvent(): Promise<() => void> {
+    return () => {};
+  }
+  async emitSyncLogStop(): Promise<void> {}
+  async onSyncLogStopEvent(): Promise<() => void> {
+    return () => {};
+  }
   async closeCurrentWindow(): Promise<void> {}
   async onMailSentEvent(): Promise<() => void> {
     return () => {};

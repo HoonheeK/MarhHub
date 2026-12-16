@@ -1584,6 +1584,43 @@ fn hub_emit_thread_flow_select_message(
 }
 
 #[tauri::command]
+async fn hub_open_sync_log_window(app: AppHandle) -> Result<String, String> {
+    if let Some(existing) = app.get_webview_window("sync-log") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        return Ok("sync-log".to_string());
+    }
+
+    WebviewWindowBuilder::new(
+        &app,
+        "sync-log",
+        WebviewUrl::App(PathBuf::from("index.html?window=sync-log")),
+    )
+    .title("Mail Sync Activity — MarhHub")
+    .inner_size(800.0, 580.0)
+    .min_inner_size(560.0, 380.0)
+    .decorations(false)
+    .center()
+    .resizable(true)
+    .build()
+    .map_err(|e| format!("Failed to open Sync Activity window: {e}"))?;
+
+    Ok("sync-log".to_string())
+}
+
+#[tauri::command]
+fn hub_emit_sync_log_updated(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
+    let _ = app.emit_to("sync-log", "marhhub:sync-log-updated", payload);
+    Ok(())
+}
+
+#[tauri::command]
+fn hub_emit_sync_log_stop(app: AppHandle) -> Result<(), String> {
+    let _ = app.emit_to("main", "marhhub:sync-log-stop", ());
+    Ok(())
+}
+
+#[tauri::command]
 fn hub_save_draft(
     app: AppHandle,
     draft_id: Option<String>,
@@ -3858,6 +3895,9 @@ pub fn run() {
             hub_emit_mail_rules_updated,
             hub_open_thread_flow_window,
             hub_emit_thread_flow_select_message,
+            hub_open_sync_log_window,
+            hub_emit_sync_log_updated,
+            hub_emit_sync_log_stop,
             hub_save_draft,
             hub_send_smtp_mail,
             hub_export_message_eml,

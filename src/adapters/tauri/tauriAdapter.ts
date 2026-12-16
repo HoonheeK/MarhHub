@@ -884,6 +884,39 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     return unlisten;
   }
 
+  async openSyncLogWindow(): Promise<boolean> {
+    await invoke<string>("hub_open_sync_log_window");
+    return true;
+  }
+
+  async emitSyncLogUpdated(payload: unknown): Promise<void> {
+    try {
+      await invoke("hub_emit_sync_log_updated", { payload });
+    } catch {
+      // ignore if window is closed
+    }
+  }
+
+  async onSyncLogUpdatedEvent(handler: (payload: unknown) => void): Promise<() => void> {
+    const unlisten = await listen<unknown>("marhhub:sync-log-updated", (ev) => {
+      handler(ev.payload);
+    });
+    return unlisten;
+  }
+
+  async emitSyncLogStop(): Promise<void> {
+    try {
+      await invoke("hub_emit_sync_log_stop");
+    } catch {
+      // ignore
+    }
+  }
+
+  async onSyncLogStopEvent(handler: () => void): Promise<() => void> {
+    const unlisten = await listen("marhhub:sync-log-stop", () => handler());
+    return unlisten;
+  }
+
   async closeCurrentWindow(): Promise<void> {
     try {
       await getCurrentWindow().close();

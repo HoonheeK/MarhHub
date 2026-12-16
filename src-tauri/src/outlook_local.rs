@@ -186,7 +186,10 @@ mod win_com {
     use chrono::{Duration, Local, NaiveDate, TimeZone};
     use std::path::PathBuf;
     use windows::core::{IUnknown, Interface, BSTR, GUID, PCWSTR};
-    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
     use windows::Win32::System::Com::{
         CLSIDFromProgID, CoCreateInstance, IDispatch, CLSCTX_LOCAL_SERVER, DISPATCH_FLAGS,
         DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPATCH_PROPERTYPUTREF,
@@ -195,7 +198,39 @@ mod win_com {
     use windows::Win32::System::Ole::{
         GetActiveObject, OleInitialize, OleUninitialize, DISPID_PROPERTYPUT,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::Win32::System::Variant::{VARIANT, VT_DATE};
+
+    pub fn is_process_elevated() -> bool {
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut _ as *mut core::ffi::c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            ok && elevation.TokenIsElevated != 0
+        }
+    }
+
+    pub fn should_fallback_out_of_proc(err: &str) -> bool {
+        let lower = err.to_lowercase();
+        lower.contains("80080005")
+            || lower.contains("80004002")
+            || lower.contains("server execution failed")
+            || lower.contains("서버 실행")
+            || lower.contains("e_nointerface")
+            || lower.contains("인터페이스")
+    }
 
     /// Runs a COM operation on a fresh dedicated OLE STA thread so it is never affected by
     /// Tokio/WebView2 worker threads that may already be initialized as MTA.
@@ -404,24 +439,28 @@ mod win_com {
         Some(local_dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
     }
 
-    fn friendly_outlook_com_error(raw: &str) -> String {
+    pub fn friendly_outlook_com_error(raw: &str) -> String {
         let lower = raw.to_lowercase();
+        let priv_label = if is_process_elevated() {
+            "Administrator (Elevated)"
+        } else {
+            "Normal User"
+        };
         if lower.contains("80040154")
             || lower.contains("class not registered")
             || lower.contains("800401f3")
         {
             return format!(
-                "Classic Outlook (Desktop) COM object could not be initialized. Ensure Microsoft Classic Outlook is installed (New Outlook web app does not support COM).\n\nDetail: {}",
-                raw
+                "Classic Outlook (Desktop) COM object could not be initialized. Ensure Microsoft Classic Outlook is installed (New Outlook web app does not support COM).\n[MarhHub privilege: {priv_label}]\n\nDetail: {raw}"
             );
         }
         if lower.contains("80080005")
             || lower.contains("server execution failed")
+            || lower.contains("서버 실행")
             || lower.contains("800401e3")
         {
             return format!(
-                "Could not attach to Classic Outlook. Make sure Classic Outlook and MarhHub are running with the same Windows privilege level (both as normal user, not Run as Administrator).\n\nDetail: {}",
-                raw
+                "Could not attach to Classic Outlook.\n[MarhHub privilege: {priv_label}]\nMake sure both Classic Outlook and MarhHub are running as Normal User (not Run as Administrator), and that Classic Outlook has no modal popup open.\n\nDetail: {raw}"
             );
         }
         raw.to_string()
@@ -1377,14 +1416,327 @@ mod win_com {
 }
 
 #[cfg(target_os = "windows")]
+mod ps_fallback {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    struct TempGuard(PathBuf);
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn temp_path(prefix: &str, ext: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "marhhub_fb_{}_{}_{}.{}",
+            prefix,
+            std::process::id(),
+            nanos,
+            ext
+        ))
+    }
+
+    fn run_ps_file(script: &str) -> Result<String, String> {
+        use std::os::windows::process::CommandExt;
+
+        let full = format!(
+            "\u{FEFF}$ErrorActionPreference = 'Stop'\r\n\
+             [Console]::InputEncoding = [System.Text.Encoding]::UTF8\r\n\
+             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n\
+             $OutputEncoding = [System.Text.Encoding]::UTF8\r\n\
+             {}",
+            script
+        );
+        let ps1 = temp_path("script", "ps1");
+        let _guard = TempGuard(ps1.clone());
+        std::fs::write(&ps1, full.as_bytes()).map_err(|e| e.to_string())?;
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ]);
+        cmd.arg(&ps1);
+        cmd.creation_flags(0x08000000);
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to launch Outlook fallback helper: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !out.status.success() {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(win_com::friendly_outlook_com_error(&detail));
+        }
+        Ok(stdout)
+    }
+
+    pub fn detect_accounts() -> Result<Vec<OutlookLocalAccount>, String> {
+        let script = r#"
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+$list = @()
+foreach ($acc in $ns.Accounts) {
+    $typeLabel = switch ($acc.AccountType) {
+        0 { "Exchange" } 1 { "IMAP" } 2 { "POP3" } 3 { "HTTP" } 4 { "EAS" }
+        default { "Other ($($acc.AccountType))" }
+    }
+    $storeName = ""
+    try { if ($acc.DeliveryStore) { $storeName = [string]$acc.DeliveryStore.DisplayName } } catch {}
+    $list += [PSCustomObject]@{
+        displayName = [string]$acc.DisplayName
+        smtpAddress = [string]$acc.SmtpAddress
+        accountType = $typeLabel
+        storeName   = $storeName
+    }
+}
+if ($list.Count -eq 0) { Write-Output "[]" }
+else {
+    $j = $list | ConvertTo-Json -Depth 4 -Compress
+    if ($list.Count -eq 1) { $j = "[$j]" }
+    Write-Output $j
+}
+"#;
+        let stdout = run_ps_file(script)?;
+        if stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        serde_json::from_str(&stdout).map_err(|e| format!("Fallback parse error: {e}"))
+    }
+
+    pub fn test_connection(email: &str) -> Result<OutlookLocalTestOutput, String> {
+        let req = temp_path("test", "json");
+        let _g = TempGuard(req.clone());
+        std::fs::write(&req, serde_json::json!({ "email": email.trim() }).to_string())
+            .map_err(|e| e.to_string())?;
+        let req_esc = req.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            r#"
+$req = Get-Content -LiteralPath '{req_esc}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$targetEmail = [string]$req.email
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+$matched = $null
+foreach ($acc in $ns.Accounts) {{
+    if ($targetEmail -and ($acc.SmtpAddress -ieq $targetEmail -or $acc.DisplayName -ieq $targetEmail)) {{ $matched = $acc; break }}
+}}
+if (-not $matched -and $ns.Accounts.Count -gt 0) {{ $matched = $ns.Accounts.Item(1) }}
+$inbox = $null
+if ($matched -and $matched.DeliveryStore) {{ try {{ $inbox = $matched.DeliveryStore.GetDefaultFolder(6) }} catch {{}} }}
+if (-not $inbox) {{ $inbox = $ns.GetDefaultFolder(6) }}
+$count = if ($inbox) {{ [int]$inbox.Items.Count }} else {{ 0 }}
+$disp = if ($matched) {{ [string]$matched.DisplayName }} else {{ "Default Outlook Profile" }}
+$smtp = if ($matched) {{ [string]$matched.SmtpAddress }} else {{ $targetEmail }}
+Write-Output (([PSCustomObject]@{{ ok = $true; displayName = $disp; smtpAddress = $smtp; inboxCount = $count; message = "Connected to Classic Outlook ($smtp) — Inbox has $count items." }}) | ConvertTo-Json -Depth 4 -Compress)
+"#
+        );
+        let stdout = run_ps_file(&script)?;
+        serde_json::from_str(&stdout).map_err(|e| format!("Fallback parse error: {e}"))
+    }
+
+    pub fn fetch_unsynced_messages(
+        email: &str,
+        limit: usize,
+        existing_ids: &HashSet<String>,
+        cache_base: &Path,
+    ) -> Result<OutlookLocalSyncBatch, String> {
+        std::fs::create_dir_all(cache_base).map_err(|e| e.to_string())?;
+        let req = temp_path("sync_req", "json");
+        let out = temp_path("sync_out", "json");
+        let _g1 = TempGuard(req.clone());
+        let _g2 = TempGuard(out.clone());
+        let payload = serde_json::json!({
+            "email": email.trim(),
+            "limit": limit.clamp(1, 200),
+            "cacheBase": cache_base.to_string_lossy().to_string(),
+            "existingIds": existing_ids.iter().collect::<Vec<_>>(),
+            "outputPath": out.to_string_lossy().to_string(),
+        });
+        std::fs::write(&req, payload.to_string()).map_err(|e| e.to_string())?;
+        let req_esc = req.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            r#"
+$req = Get-Content -LiteralPath '{req_esc}' -Raw -Encoding UTF8 | ConvertFrom-Json
+$targetEmail = [string]$req.email
+$limit = [int]$req.limit
+$cacheBase = [string]$req.cacheBase
+$outputPath = [string]$req.outputPath
+$existing = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($id in $req.existingIds) {{ if ($id) {{ [void]$existing.Add([string]$id) }} }}
+function Sanitize-FileName([string]$name) {{
+    if (-not $name) {{ return "file" }}
+    $c = ($name -replace '[<>:"/\\|?*\x00-\x1F]', '_').Trim().Trim('.')
+    if (-not $c) {{ return "file" }}
+    if ($c.Length -gt 120) {{ $c = $c.Substring(0, 120) }}
+    return $c
+}}
+function Get-MapiStr($o, [string]$w, [string]$a) {{
+    try {{ $v = $o.PropertyAccessor.GetProperty($w); if ($null -ne $v) {{ return ([string]$v).Trim() }} }} catch {{}}
+    if ($a) {{ try {{ $v = $o.PropertyAccessor.GetProperty($a); if ($null -ne $v) {{ return ([string]$v).Trim() }} }} catch {{}} }}
+    return ""
+}}
+function Guess-ImgMime([string]$mt, [string]$fn, [string]$cid) {{
+    $m = if ($mt) {{ $mt.Trim().ToLowerInvariant() }} else {{ "" }}
+    if ($m.StartsWith("image/")) {{ return $m }}
+    $p = if ($fn) {{ $fn.ToLowerInvariant() }} else {{ $cid.ToLowerInvariant() }}
+    if ($p -match '\.png(\b|@|$)') {{ return "image/png" }}
+    if ($p -match '\.(jpg|jpeg|jfif)(\b|@|$)') {{ return "image/jpeg" }}
+    if ($p -match '\.gif(\b|@|$)') {{ return "image/gif" }}
+    if ($p -match '\.webp(\b|@|$)') {{ return "image/webp" }}
+    if ($p -match '\.bmp(\b|@|$)') {{ return "image/bmp" }}
+    return ""
+}}
+$ol = New-Object -ComObject Outlook.Application
+$ns = $ol.GetNamespace("MAPI")
+$matched = $null
+foreach ($acc in $ns.Accounts) {{
+    if ($targetEmail -and ($acc.SmtpAddress -ieq $targetEmail -or $acc.DisplayName -ieq $targetEmail)) {{ $matched = $acc; break }}
+}}
+if ($targetEmail -and -not $matched) {{
+    [System.IO.File]::WriteAllText($outputPath, '{{"messages":[],"remainingUnsynced":0}}', [System.Text.UTF8Encoding]::new($false))
+    Write-Output "OK"; exit 0
+}}
+$store = if ($matched -and $matched.DeliveryStore) {{ $matched.DeliveryStore }} else {{ $ns.DefaultStore }}
+$folders = @(
+    @{{ key = "inbox"; code = 6; sort = "[ReceivedTime]"; lim = $limit }},
+    @{{ key = "sent"; code = 5; sort = "[SentOn]"; lim = [Math]::Min($limit, 30) }},
+    @{{ key = "draft"; code = 16; sort = "[LastModificationTime]"; lim = [Math]::Min($limit, 25) }},
+    @{{ key = "archive"; code = 0; sort = "[ReceivedTime]"; lim = [Math]::Min($limit, 30) }}
+)
+$messages = New-Object System.Collections.ArrayList
+$remaining = 0
+$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($fs in $folders) {{
+    $fObj = $null
+    if ($fs.code -gt 0) {{
+        try {{ $fObj = $store.GetDefaultFolder($fs.code) }} catch {{ try {{ $fObj = $ns.GetDefaultFolder($fs.code) }} catch {{}} }}
+    }} else {{
+        try {{
+            foreach ($rf in $store.GetRootFolder().Folders) {{
+                $rn = ([string]$rf.Name).Trim().ToLowerInvariant()
+                if ($rn -eq "archive" -or $rn -eq "보관함" -or $rn -eq "보관" -or $rn -eq "アーカイブ") {{ $fObj = $rf; break }}
+            }}
+        }} catch {{}}
+    }}
+    if (-not $fObj) {{ continue }}
+    $items = $null
+    try {{ $items = $fObj.Items; try {{ $items.Sort($fs.sort, $true) }} catch {{ try {{ $items.Sort("[ReceivedTime]", $true) }} catch {{}} }} }} catch {{ continue }}
+    $tot = 0; try {{ $tot = [int]$items.Count }} catch {{ continue }}
+    $maxScan = [Math]::Min($tot, [Math]::Max($fs.lim * 4, 200))
+    $got = 0
+    for ($i = 1; $i -le $maxScan; $i++) {{
+        $it = $null; try {{ $it = $items.Item($i) }} catch {{ continue }}
+        if (-not $it) {{ continue }}
+        try {{ if ([int]$it.Class -ne 43) {{ continue }} }} catch {{ continue }}
+        $eid = ""; try {{ $eid = [string]$it.EntryID }} catch {{ continue }}
+        if (-not $eid -or $existing.Contains($eid) -or $seen.Contains($eid)) {{ continue }}
+        if ($got -ge $fs.lim) {{ $remaining++; continue }}
+        [void]$seen.Add($eid); $got++
+        $subj = ""; try {{ $subj = [string]$it.Subject }} catch {{}}; if (-not $subj) {{ $subj = "(No Subject)" }}
+        $toStr = ""; try {{ $toStr = [string]$it.To }} catch {{}}
+        $ccStr = ""; try {{ $ccStr = [string]$it.CC }} catch {{}}
+        $sAddr = ""; try {{ $sAddr = [string]$it.SenderEmailAddress }} catch {{}}
+        if (-not $sAddr -and ($fs.key -eq "sent" -or $fs.key -eq "draft")) {{ $sAddr = $targetEmail }}
+        $sName = ""; try {{ $sName = [string]$it.SenderName }} catch {{}}
+        if ($fs.key -eq "sent" -or $fs.key -eq "draft") {{ if ($toStr) {{ $sName = "To: $toStr" }} }}
+        if (-not $sName) {{ $sName = $sAddr }}
+        $recvIso = (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+        try {{
+            $dt = if ($fs.key -eq "draft") {{ [DateTime]$it.LastModificationTime }} elseif ($fs.key -eq "sent") {{ [DateTime]$it.SentOn }} else {{ [DateTime]$it.ReceivedTime }}
+            if ($dt.Year -ge 1980 -and $dt.Year -le 3000) {{
+                if ($dt.Kind -eq [DateTimeKind]::Utc) {{ $dt = $dt.ToLocalTime() }}
+                elseif ($dt.Kind -eq [DateTimeKind]::Unspecified) {{ $dt = [DateTime]::SpecifyKind($dt, [DateTimeKind]::Local) }}
+                $recvIso = $dt.ToString("yyyy-MM-ddTHH:mm:sszzz")
+            }}
+        }} catch {{}}
+        $unread = $false; if ($fs.key -ne "sent" -and $fs.key -ne "draft") {{ try {{ $unread = [bool]$it.UnRead }} catch {{ $unread = $true }} }}
+        $bText = ""; try {{ $bText = [string]$it.Body }} catch {{}}
+        $bHtml = ""; try {{ $bHtml = [string]$it.HTMLBody }} catch {{}}
+        $rfcId = Get-MapiStr $it "http://schemas.microsoft.com/mapi/proptag/0x1035001F" "http://schemas.microsoft.com/mapi/proptag/0x1035001E"
+        $irt = Get-MapiStr $it "http://schemas.microsoft.com/mapi/proptag/0x1042001F" "http://schemas.microsoft.com/mapi/proptag/0x1042001E"
+        $refs = Get-MapiStr $it "http://schemas.microsoft.com/mapi/proptag/0x1039001F" "http://schemas.microsoft.com/mapi/proptag/0x1039001E"
+        $convId = ""; try {{ $convId = [string]$it.ConversationID }} catch {{}}
+        $attList = New-Object System.Collections.ArrayList
+        $ac = 0; try {{ $ac = [int]$it.Attachments.Count }} catch {{}}
+        if ($ac -gt 0) {{
+            $sid = if ($eid.Length -gt 28) {{ $eid.Substring($eid.Length - 28) }} else {{ $eid }}
+            $dir = Join-Path $cacheBase (Sanitize-FileName $sid)
+            for ($a = 1; $a -le $ac; $a++) {{
+                try {{
+                    $att = $it.Attachments.Item($a)
+                    if ([int]$att.Type -ne 1) {{ continue }}
+                    $fn = [string]$att.FileName
+                    $hid = $false; try {{ $hid = [bool]$att.PropertyAccessor.GetProperty("http://schemas.microsoft.com/mapi/proptag/0x7FFE000B") }} catch {{}}
+                    $cid = (Get-MapiStr $att "http://schemas.microsoft.com/mapi/proptag/0x3712001F" "http://schemas.microsoft.com/mapi/proptag/0x3712001E").Trim('<', '>')
+                    $mt = Get-MapiStr $att "http://schemas.microsoft.com/mapi/proptag/0x370E001F" "http://schemas.microsoft.com/mapi/proptag/0x370E001E"
+                    $im = Guess-ImgMime $mt $fn $cid
+                    if ($im -and $cid -and $bHtml -imatch ("cid:" + [Regex]::Escape($cid))) {{
+                        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("marhhub_fb_cid_" + [Guid]::NewGuid().ToString("N") + ".bin")
+                        try {{
+                            $att.SaveAsFile($tmp)
+                            $fl = [int64](Get-Item -LiteralPath $tmp).Length
+                            if ($fl -gt 0 -and $fl -le 3145728) {{
+                                $du = "data:$im;base64," + [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($tmp))
+                                $bHtml = [Regex]::Replace($bHtml, "(?i)cid:" + [Regex]::Escape($cid), $du)
+                            }}
+                        }} finally {{ try {{ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }} catch {{}} }}
+                        if ($hid) {{ continue }}
+                    }}
+                    if ($hid -or -not $fn) {{ continue }}
+                    if (-not (Test-Path -LiteralPath $dir)) {{ [void](New-Item -ItemType Directory -Path $dir -Force) }}
+                    $dest = Join-Path $dir ("$a`_" + (Sanitize-FileName $fn))
+                    if (-not (Test-Path -LiteralPath $dest)) {{ $att.SaveAsFile($dest) }}
+                    $sz = [int64](Get-Item -LiteralPath $dest).Length
+                    [void]$attList.Add([PSCustomObject]@{{ fileName = $fn; sizeBytes = $sz; localPath = $dest }})
+                }} catch {{}}
+            }}
+        }}
+        [void]$messages.Add([PSCustomObject]@{{
+            entryId = $eid; triageFolder = $fs.key; subject = $subj; senderName = $sName; senderAddress = $sAddr;
+            toRecipients = $toStr; ccRecipients = $ccStr; receivedAt = $recvIso; isUnread = $unread;
+            bodyText = $bText; bodyHtml = $bHtml; attachments = @($attList);
+            rfcMessageId = $rfcId; inReplyTo = $irt; references = $refs; conversationId = $convId
+        }})
+    }}
+}}
+$res = [PSCustomObject]@{{ messages = @($messages); remainingUnsynced = $remaining }}
+[System.IO.File]::WriteAllText($outputPath, ($res | ConvertTo-Json -Depth 6 -Compress), [System.Text.UTF8Encoding]::new($false))
+Write-Output "OK"
+"#
+        );
+        let _ = run_ps_file(&script)?;
+        let raw = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("Fallback parse error: {e}"))
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn detect_accounts() -> Result<Vec<OutlookLocalAccount>, String> {
-    win_com::run_on_sta_thread(win_com::detect_accounts)
+    match win_com::run_on_sta_thread(win_com::detect_accounts) {
+        Ok(v) => Ok(v),
+        Err(e) if win_com::should_fallback_out_of_proc(&e) => ps_fallback::detect_accounts(),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(target_os = "windows")]
 pub fn test_connection(email: &str) -> Result<OutlookLocalTestOutput, String> {
-    let email = email.to_string();
-    win_com::run_on_sta_thread(move || win_com::test_connection(&email))
+    let email_c = email.to_string();
+    match win_com::run_on_sta_thread(move || win_com::test_connection(&email_c)) {
+        Ok(v) => Ok(v),
+        Err(e) if win_com::should_fallback_out_of_proc(&e) => ps_fallback::test_connection(email),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1394,12 +1746,18 @@ pub fn fetch_unsynced_messages(
     existing_ids: &HashSet<String>,
     cache_base: &Path,
 ) -> Result<OutlookLocalSyncBatch, String> {
-    let email = email.to_string();
+    let email_c = email.to_string();
     let existing = existing_ids.clone();
     let cache = cache_base.to_path_buf();
-    win_com::run_on_sta_thread(move || {
-        win_com::fetch_unsynced_messages(&email, limit, &existing, &cache)
-    })
+    match win_com::run_on_sta_thread(move || {
+        win_com::fetch_unsynced_messages(&email_c, limit, &existing, &cache)
+    }) {
+        Ok(v) => Ok(v),
+        Err(e) if win_com::should_fallback_out_of_proc(&e) => {
+            ps_fallback::fetch_unsynced_messages(email, limit, existing_ids, cache_base)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(target_os = "windows")]
