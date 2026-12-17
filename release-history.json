@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.5.3",
+    "date": "2026-12-17",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.5.3 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.5.3 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.5.3 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "0.5.2",
+    "date": "2026-12-17",
+    "notes": {
+      "ko": [
+        "MarhHub Version 0.5.2 Released!"
+      ],
+      "en": [
+        "MarhHub Version 0.5.2 Released!"
+      ],
+      "ja": [
+        "MarhHub バージョン 0.5.2 がリリースされました!"
+      ]
+    }
+  },
+  {
     "version": "0.5.1",
     "date": "2026-12-16",
     "notes": {

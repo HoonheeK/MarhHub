@@ -1,6 +1,6 @@
 [package]
 name = "marhhub"
-version = "0.5.1"
+version = "0.5.3"
 description = "MarhHub — Multi-Ecosystem Collaboration & Attachment Provenance Hub"
 authors = ["Marhsoft"]
 edition = "2021"
@@ -44,8 +44,10 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [profile.dev]

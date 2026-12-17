@@ -1204,6 +1204,9 @@ export class WebPlatformAdapter implements IPlatformAdapter {
   async onSyncLogStopEvent(): Promise<() => void> {
     return () => {};
   }
+  async onSyncBackendLogEvent(): Promise<() => void> {
+    return () => {};
+  }
   async closeCurrentWindow(): Promise<void> {}
   async onMailSentEvent(): Promise<() => void> {
     return () => {};

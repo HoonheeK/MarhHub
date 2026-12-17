@@ -250,6 +250,9 @@ export interface IPlatformAdapter {
   onSyncLogUpdatedEvent(handler: (payload: unknown) => void): Promise<() => void>;
   emitSyncLogStop(): Promise<void>;
   onSyncLogStopEvent(handler: () => void): Promise<() => void>;
+  onSyncBackendLogEvent(
+    handler: (payload: { accountId?: string; level?: string; message?: string }) => void
+  ): Promise<() => void>;
   closeCurrentWindow(): Promise<void>;
   onMailSentEvent(handler: () => void): Promise<() => void>;
   onDraftRemoteSyncEvent(

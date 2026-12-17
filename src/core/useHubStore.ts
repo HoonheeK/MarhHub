@@ -536,6 +536,30 @@ export const useHubStore = create<HubState>((set, get) => ({
       void adapter.openSyncLogWindow().catch(() => {});
     }
 
+    let unlistenBackendLog: (() => void) | null = null;
+    try {
+      unlistenBackendLog = await adapter.onSyncBackendLogEvent((payload) => {
+        if (!payload?.message) return;
+        const matchedAcc = payload.accountId
+          ? accProgressList.find((a) => a.accountId === payload.accountId)
+          : undefined;
+        const lvl =
+          payload.level === "step" ||
+          payload.level === "success" ||
+          payload.level === "warn" ||
+          payload.level === "error"
+            ? payload.level
+            : "info";
+        pushLog(lvl, payload.message, {
+          accountId: matchedAcc?.accountId ?? payload.accountId,
+          accountLabel: matchedAcc?.label,
+          provider: matchedAcc?.provider,
+        });
+      });
+    } catch {
+      unlistenBackendLog = null;
+    }
+
     try {
       let totalFetched = 0;
       let totalNew = 0;
@@ -746,6 +770,13 @@ export const useHubStore = create<HubState>((set, get) => ({
         );
       }
     } finally {
+      if (unlistenBackendLog) {
+        try {
+          unlistenBackendLog();
+        } catch {
+          // ignore
+        }
+      }
       if (snapshot.isRunning) {
         snapshot.isRunning = false;
         snapshot.finishedAt = nowHms();

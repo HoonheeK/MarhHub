@@ -832,6 +832,28 @@ async fn hub_test_outlook_local_connection(
         .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncBackendLogPayload {
+    account_id: String,
+    level: String,
+    message: String,
+}
+
+fn emit_sync_backend_log(
+    app: &AppHandle,
+    account_id: &str,
+    level: &str,
+    message: impl Into<String>,
+) {
+    let payload = SyncBackendLogPayload {
+        account_id: account_id.to_string(),
+        level: level.to_string(),
+        message: message.into(),
+    };
+    let _ = app.emit_to("main", "marhhub:sync-backend-log", payload);
+}
+
 #[tauri::command]
 async fn hub_sync_outlook_local(
     app: AppHandle,
@@ -839,18 +861,42 @@ async fn hub_sync_outlook_local(
     email: String,
     limit: Option<usize>,
 ) -> Result<MailSyncOutcome, String> {
+    let t_cmd = std::time::Instant::now();
     let db = collab_db_path(&app)?;
     let mut cache_base = resolve_active_data_dir(&app)?;
     cache_base.push("mail_cache");
     cache_base.push(sanitize_cache_filename(&account_id));
 
+    let t_ids = std::time::Instant::now();
     let existing_uids = db::list_account_external_ids(&db, &account_id).unwrap_or_default();
+    emit_sync_backend_log(
+        &app,
+        &account_id,
+        "info",
+        format!(
+            "DB: Loaded {} existing message ID(s) ({}ms).",
+            existing_uids.len(),
+            t_ids.elapsed().as_millis()
+        ),
+    );
+
     let email_clone = email.clone();
     let cache_clone = cache_base.clone();
     let fetch_limit = limit.unwrap_or(50);
+    let app_for_log = app.clone();
+    let acc_for_log = account_id.clone();
+    let progress_cb: outlook_local::ProgressCallback = std::sync::Arc::new(move |level, msg| {
+        emit_sync_backend_log(&app_for_log, &acc_for_log, level, msg);
+    });
 
     let batch = tauri::async_runtime::spawn_blocking(move || {
-        outlook_local::fetch_unsynced_messages(&email_clone, fetch_limit, &existing_uids, &cache_clone)
+        outlook_local::fetch_unsynced_messages_with_progress(
+            &email_clone,
+            fetch_limit,
+            &existing_uids,
+            &cache_clone,
+            Some(progress_cb),
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -858,6 +904,15 @@ async fn hub_sync_outlook_local(
     let fetched_count = batch.messages.len();
     let remaining_count = batch.remaining_unsynced;
     let mut new_count = 0usize;
+    let t_db = std::time::Instant::now();
+    if fetched_count > 0 {
+        emit_sync_backend_log(
+            &app,
+            &account_id,
+            "step",
+            format!("DB: Saving {fetched_count} fetched message(s)..."),
+        );
+    }
 
     for m in batch.messages {
         let short_id = if m.entry_id.len() > 28 {
@@ -948,10 +1003,29 @@ async fn hub_sync_outlook_local(
             new_count += 1;
         }
     }
+    if fetched_count > 0 {
+        emit_sync_backend_log(
+            &app,
+            &account_id,
+            "info",
+            format!(
+                "DB: Saved {new_count} new message(s) out of {fetched_count} ({}ms).",
+                t_db.elapsed().as_millis()
+            ),
+        );
+    }
 
     // Automatically repair existing Outlook Local messages whose body_html still contains unresolved cid: images
     if let Ok(broken_rows) = db::list_outlook_messages_with_unresolved_cid(&db, &account_id, 40) {
         if !broken_rows.is_empty() {
+            let broken_len = broken_rows.len();
+            let t_repair = std::time::Instant::now();
+            emit_sync_backend_log(
+                &app,
+                &account_id,
+                "step",
+                format!("COM: Repairing unresolved inline cid: images for {broken_len} existing message(s)..."),
+            );
             let repair_inputs: Vec<outlook_local::OutlookRepairInput> = broken_rows
                 .into_iter()
                 .map(|(message_id, entry_id)| outlook_local::OutlookRepairInput {
@@ -966,11 +1040,31 @@ async fn hub_sync_outlook_local(
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or_default();
+            let repaired_len = repaired.len();
             for rep in repaired {
                 let _ = db::update_message_body_html(&db, &rep.message_id, &rep.body_html);
             }
+            emit_sync_backend_log(
+                &app,
+                &account_id,
+                "info",
+                format!(
+                    "COM: Inline image repair finished — {repaired_len}/{broken_len} updated ({}ms).",
+                    t_repair.elapsed().as_millis()
+                ),
+            );
         }
     }
+
+    emit_sync_backend_log(
+        &app,
+        &account_id,
+        "info",
+        format!(
+            "Outlook Local batch completed in {}ms.",
+            t_cmd.elapsed().as_millis()
+        ),
+    );
 
     Ok(MailSyncOutcome {
         fetched_count,
@@ -1018,6 +1112,7 @@ async fn hub_sync_naver_imap(
     cache_base.push("mail_cache");
     cache_base.push(sanitize_cache_filename(&account_id));
 
+    let t_cmd = std::time::Instant::now();
     let chat_db = chat_db_path(&app)?;
     let _ = chat_db::init_chat_db(&chat_db);
     let mut existing_uids = db::list_account_external_ids(&db, &account_id).unwrap_or_default();
@@ -1025,6 +1120,21 @@ async fn hub_sync_naver_imap(
         existing_uids.extend(chat_uids);
     }
 
+    let proto_label = if cfg.protocol.eq_ignore_ascii_case("pop3") {
+        format!("POP3S {}:{}", cfg.pop3_host, cfg.pop3_port)
+    } else {
+        format!("IMAPS {}:{}", cfg.imap_host, cfg.imap_port)
+    };
+    emit_sync_backend_log(
+        &app,
+        &account_id,
+        "step",
+        format!(
+            "Mail: Loaded {} existing UID(s); fetching via {proto_label}...",
+            existing_uids.len()
+        ),
+    );
+    let t_fetch = std::time::Instant::now();
     let batch = tauri::async_runtime::spawn_blocking(move || {
         naver_mail_caldav::fetch_unsynced_messages(&cfg, limit.unwrap_or(50), &existing_uids)
     })
@@ -1033,6 +1143,16 @@ async fn hub_sync_naver_imap(
 
     let fetched_count = batch.messages.len();
     let remaining_count = batch.remaining_unsynced;
+    emit_sync_backend_log(
+        &app,
+        &account_id,
+        "info",
+        format!(
+            "Mail: Server fetch finished in {}ms ({fetched_count} fetched, {remaining_count} remaining).",
+            t_fetch.elapsed().as_millis()
+        ),
+    );
+    let t_db = std::time::Instant::now();
     let mut new_count = 0usize;
     let mut chat_uids_to_isolate: Vec<String> = Vec::new();
     for m in batch.messages {
@@ -1197,6 +1317,18 @@ async fn hub_sync_naver_imap(
         if db::insert_message(&db, &msg)? {
             new_count += 1;
         }
+    }
+    if fetched_count > 0 {
+        emit_sync_backend_log(
+            &app,
+            &account_id,
+            "info",
+            format!(
+                "DB: Saved {new_count} new message(s) ({}ms; batch total {}ms).",
+                t_db.elapsed().as_millis(),
+                t_cmd.elapsed().as_millis()
+            ),
+        );
     }
 
     // Phase 2: Isolate/remove newly received chat emails out of Webmail INBOX
@@ -3985,13 +4117,13 @@ pub fn run() {
                 }
             });
 
-            let show_i = MenuItem::with_id(app, "show", "Open MarhHub", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "Open MarhHub (Ctrl+Shift+H)", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit MarhHub", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &sep, &quit_i])?;
 
             let mut tray = TrayIconBuilder::new()
-                .tooltip("MarhHub — Collaboration & Attachment Bridge")
+                .tooltip("MarhHub — Collaboration & Attachment Bridge (Ctrl+Shift+H)")
                 .menu(&menu)
                 .show_menu_on_left_click(false);
 
@@ -4031,6 +4163,53 @@ pub fn run() {
                     }
                 })
                 .build(app);
+
+            // Global Windows hotkey: Ctrl+Shift+H summons MarhHub from tray (or hides it if already focused)
+            #[cfg(target_os = "windows")]
+            {
+                let hotkey_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+                    };
+                    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+                    const HOTKEY_ID_TOGGLE_MAIN: i32 = 0x4D48;
+                    const VK_H: u32 = 0x48;
+
+                    unsafe {
+                        if RegisterHotKey(
+                            None,
+                            HOTKEY_ID_TOGGLE_MAIN,
+                            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                            VK_H,
+                        )
+                        .is_ok()
+                        {
+                            let mut msg = MSG::default();
+                            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                                if msg.message == WM_HOTKEY
+                                    && msg.wParam.0 as i32 == HOTKEY_ID_TOGGLE_MAIN
+                                {
+                                    if let Some(w) = hotkey_handle.get_webview_window("main") {
+                                        let visible = w.is_visible().unwrap_or(false);
+                                        let minimized = w.is_minimized().unwrap_or(false);
+                                        let focused = w.is_focused().unwrap_or(false);
+                                        if !visible || minimized || !focused {
+                                            let _ = w.show();
+                                            let _ = w.unminimize();
+                                            let _ = w.set_focus();
+                                        } else {
+                                            let _ = w.hide();
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_MAIN);
+                        }
+                    }
+                });
+            }
 
             // Background-warm a hidden Compose window 1.2s after startup so Reply/New Mail opens in <20ms
             let warm_handle = app.handle().clone();

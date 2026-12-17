@@ -6,6 +6,7 @@ import {
   Copy,
   Fingerprint,
   Folder,
+  GripVertical,
   Info,
   Mail,
   MessageSquare,
@@ -883,8 +884,16 @@ export const App: React.FC = () => {
         style={getAreaFontStyle(generalPrefs, "windowHeaders")}
         className="min-h-8.5 py-0.5 shrink-0 border-b border-slate-800 bg-slate-900 pl-2 pr-1 flex items-center justify-between gap-2 select-none"
       >
-        {/* Left: MHZipy-Style Brand Menu + Main Workspace Tabs Right Beside It */}
+        {/* Left: Always-Available Drag Grip + MHZipy-Style Brand Menu + Main Workspace Tabs */}
         <div className="flex items-center gap-1.5 min-w-0">
+          {isDesktop && (
+            <div
+              className="h-6 px-0.5 rounded flex items-center justify-center text-slate-500 hover:text-slate-300 hover:bg-slate-800/70 cursor-grab active:cursor-grabbing shrink-0 transition"
+              title="Drag to move window (Double-click to maximize/restore)"
+            >
+              <GripVertical className="w-3.5 h-3.5 pointer-events-none" />
+            </div>
+          )}
           <div ref={brandMenuRef} data-no-drag="true" className="relative">
             <button
               type="button"
@@ -997,7 +1006,7 @@ export const App: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => activateMenu(item.id)}
-                    className={`inline-flex items-center gap-1.5 rounded px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded px-2 lg:px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
                       isActive
                         ? "bg-indigo-600 text-white"
                         : "text-slate-400 hover:text-slate-200"
@@ -1019,7 +1028,7 @@ export const App: React.FC = () => {
 
         {/* Dedicated Full-Height Header Drag Region */}
         <div
-          className="flex-1 h-full min-w-6"
+          className="flex-1 h-full min-w-8 cursor-grab active:cursor-grabbing"
           title="Drag to move window (Double-click to maximize/restore)"
         />
 
@@ -1038,7 +1047,7 @@ export const App: React.FC = () => {
             title={`Open ${APP_MENU_META[currentMenuId].label} Preferences`}
           >
             <Settings className="w-3 h-3 text-indigo-400" />
-            <span>Preferences</span>
+            <span className="hidden lg:inline">Preferences</span>
           </button>
 
           {/* Unified Undo / Redo Split Button Group (aligned h-6 with Sync Mail) */}

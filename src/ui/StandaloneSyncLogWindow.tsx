@@ -75,6 +75,7 @@ export const StandaloneSyncLogWindow: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
   const headerDragStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  const sawRunningRef = useRef<boolean>(Boolean(snapshot?.isRunning));
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -161,16 +162,57 @@ export const StandaloneSyncLogWindow: React.FC = () => {
     [snapshot?.entries]
   );
 
+  const hasAccountError = useMemo(
+    () => (snapshot?.accounts || []).some((a) => a.status === "error"),
+    [snapshot?.accounts]
+  );
+
+  // Auto-close the Sync Activity window shortly after a clean (error-free, non-cancelled) sync finishes.
+  // If any error occurred or the user stopped it, keep the window open so they can inspect & copy the log.
+  useEffect(() => {
+    if (!snapshot) return;
+    if (snapshot.isRunning) {
+      sawRunningRef.current = true;
+      return;
+    }
+    if (!sawRunningRef.current) return;
+    if (snapshot.wasCancelled || errorCount > 0 || hasAccountError) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void adapter.closeCurrentWindow();
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [snapshot, errorCount, hasAccountError, adapter]);
+
   const handleCopyAll = async () => {
     if (!snapshot) return;
+    const text = formatSyncLogPlainText(snapshot);
     try {
-      await adapter.copyToClipboard(formatSyncLogPlainText(snapshot));
+      await adapter.copyToClipboard(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1800);
+      } catch {
+        // ignore
+      }
     }
   };
+
+  useEffect(() => {
+    const onCopyShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        void handleCopyAll();
+      }
+    };
+    window.addEventListener("keydown", onCopyShortcut);
+    return () => window.removeEventListener("keydown", onCopyShortcut);
+  }, [snapshot]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isDesktop || e.button !== 0) return;
@@ -274,18 +316,22 @@ export const StandaloneSyncLogWindow: React.FC = () => {
             type="button"
             disabled={!snapshot}
             onClick={() => void handleCopyAll()}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
-            title="Copy full sync log to clipboard"
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40 border flex items-center gap-1.5 transition cursor-pointer ${
+              !snapshot?.isRunning && (errorCount > 0 || hasAccountError)
+                ? "bg-rose-600/25 hover:bg-rose-600/40 border-rose-500/50 text-rose-100"
+                : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+            }`}
+            title="Copy full sync log to clipboard (Ctrl+Shift+C)"
           >
             {copied ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
-                Copied
+                Copied All
               </>
             ) : (
               <>
                 <Copy className="w-3.5 h-3.5 text-indigo-300" />
-                Copy Log
+                Copy All Log
               </>
             )}
           </button>
@@ -418,7 +464,7 @@ export const StandaloneSyncLogWindow: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-2.5 space-y-1.5 bg-slate-950/30 font-sans">
+        <div className="flex-1 overflow-y-auto px-4 py-2.5 space-y-1.5 bg-slate-950/30 font-sans select-text">
           {filteredEntries.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-slate-500">
               No log entries match this filter.

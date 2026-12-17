@@ -1014,6 +1014,18 @@ export class TauriPlatformAdapter implements IPlatformAdapter {
     return unlisten;
   }
 
+  async onSyncBackendLogEvent(
+    handler: (payload: { accountId?: string; level?: string; message?: string }) => void
+  ): Promise<() => void> {
+    const unlisten = await listen<{ accountId?: string; level?: string; message?: string }>(
+      "marhhub:sync-backend-log",
+      (ev) => {
+        handler(ev.payload || {});
+      }
+    );
+    return unlisten;
+  }
+
   async closeCurrentWindow(): Promise<void> {
     try {
       await getCurrentWindow().close();

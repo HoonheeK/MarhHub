@@ -1,6 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Optional real-time progress logger callback: (level, message)
+/// level is one of: "info", "step", "success", "warn", "error".
+pub type ProgressCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+fn emit_progress(cb: &Option<ProgressCallback>, level: &str, msg: impl AsRef<str>) {
+    if let Some(f) = cb {
+        f(level, msg.as_ref());
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +135,17 @@ pub fn fetch_unsynced_messages(
     _limit: usize,
     _existing_ids: &HashSet<String>,
     _cache_base: &Path,
+) -> Result<OutlookLocalSyncBatch, String> {
+    Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn fetch_unsynced_messages_with_progress(
+    _email: &str,
+    _limit: usize,
+    _existing_ids: &HashSet<String>,
+    _cache_base: &Path,
+    _progress: Option<ProgressCallback>,
 ) -> Result<OutlookLocalSyncBatch, String> {
     Err("Outlook Local (Classic COM) is only supported on Windows.".to_string())
 }
@@ -277,7 +300,7 @@ mod win_com {
     struct ComObj(IDispatch);
 
     impl ComObj {
-        fn create_outlook() -> Result<Self, String> {
+        fn create_outlook_with_log(progress: &Option<ProgressCallback>) -> Result<Self, String> {
             let prog_id: Vec<u16> = "Outlook.Application"
                 .encode_utf16()
                 .chain(std::iter::once(0))
@@ -286,22 +309,57 @@ mod win_com {
                 .map_err(|e| friendly_outlook_com_error(&format!("CLSIDFromProgID: {e}")))?;
 
             // 1) Attach directly to an already-running Classic Outlook instance via ROT
+            let t_rot = Instant::now();
             let mut active_unk = None;
             if unsafe { GetActiveObject(&clsid, None, &mut active_unk) }.is_ok() {
                 if let Some(unk) = active_unk {
                     if let Ok(disp) = unk.cast::<IDispatch>() {
+                        emit_progress(
+                            progress,
+                            "info",
+                            format!(
+                                "COM: Attached to running Classic Outlook via ROT ({}ms).",
+                                t_rot.elapsed().as_millis()
+                            ),
+                        );
                         return Ok(Self(disp));
                     }
                 }
             }
 
+            emit_progress(
+                progress,
+                "step",
+                format!(
+                    "COM: No active Outlook in ROT ({}ms); launching via CoCreateInstance...",
+                    t_rot.elapsed().as_millis()
+                ),
+            );
+
             // 2) Create via IUnknown first (same as .NET Activator.CreateInstance / PowerShell New-Object),
             //    then QueryInterface to IDispatch.
+            let t_create = Instant::now();
             let unk: IUnknown = unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) }
-                .map_err(|e| friendly_outlook_com_error(&format!("CoCreateInstance(IUnknown): {e}")))?;
+                .map_err(|e| {
+                    let ms = t_create.elapsed().as_millis();
+                    emit_progress(
+                        progress,
+                        "warn",
+                        format!("COM: CoCreateInstance failed after {ms}ms: {e}"),
+                    );
+                    friendly_outlook_com_error(&format!("CoCreateInstance(IUnknown): {e}"))
+                })?;
             let disp: IDispatch = unk
                 .cast::<IDispatch>()
                 .map_err(|e| friendly_outlook_com_error(&format!("QueryInterface(IDispatch): {e}")))?;
+            emit_progress(
+                progress,
+                "info",
+                format!(
+                    "COM: CoCreateInstance succeeded ({}ms).",
+                    t_create.elapsed().as_millis()
+                ),
+            );
             Ok(Self(disp))
         }
 
@@ -440,6 +498,17 @@ mod win_com {
         Some(local_dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
     }
 
+    pub fn is_outlook_process_running() -> Option<bool> {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq OUTLOOK.EXE", "/NH"])
+            .creation_flags(0x08000000)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        Some(text.contains("outlook.exe"))
+    }
+
     pub fn friendly_outlook_com_error(raw: &str) -> String {
         let lower = raw.to_lowercase();
         let priv_label = if is_process_elevated() {
@@ -460,8 +529,19 @@ mod win_com {
             || lower.contains("서버 실행")
             || lower.contains("800401e3")
         {
+            let running = is_outlook_process_running();
+            let running_label = match running {
+                Some(true) => "Yes (Running)",
+                Some(false) => "No (Not running)",
+                None => "Unknown",
+            };
+            if running == Some(false) {
+                return format!(
+                    "Classic Outlook is not running and failed to start via background COM (0x80080005).\n[MarhHub privilege: {priv_label} | OUTLOOK.EXE running: {running_label}]\nOpen Classic Outlook once manually and ensure it loads your Inbox without a profile-selection, Safe Mode, or sign-in/MFA prompt (set 'Always use this profile'), then retry Sync.\n\nDetail: {raw}"
+                );
+            }
             return format!(
-                "Could not attach to Classic Outlook.\n[MarhHub privilege: {priv_label}]\nMake sure both Classic Outlook and MarhHub are running as Normal User (not Run as Administrator), and that Classic Outlook has no modal popup open.\n\nDetail: {raw}"
+                "Could not attach to Classic Outlook (0x80080005).\n[MarhHub privilege: {priv_label} | OUTLOOK.EXE running: {running_label}]\nMake sure Classic Outlook is also running as {priv_label} (not Run as Administrator), has no modal dialog open, and has no stuck OUTLOOK.EXE process in Task Manager.\n\nDetail: {raw}"
             );
         }
         raw.to_string()
@@ -645,9 +725,21 @@ mod win_com {
     }
 
     fn open_outlook_namespace() -> Result<(ComGuard, ComObj, ComObj), String> {
+        open_outlook_namespace_with_log(&None)
+    }
+
+    fn open_outlook_namespace_with_log(
+        progress: &Option<ProgressCallback>,
+    ) -> Result<(ComGuard, ComObj, ComObj), String> {
         let guard = ComGuard::init()?;
-        let ol = ComObj::create_outlook()?;
+        let ol = ComObj::create_outlook_with_log(progress)?;
+        let t_ns = Instant::now();
         let ns = ol.call_obj("GetNamespace", &[v_str("MAPI")])?;
+        emit_progress(
+            progress,
+            "info",
+            format!("COM: Opened MAPI namespace ({}ms).", t_ns.elapsed().as_millis()),
+        );
         Ok((guard, ol, ns))
     }
 
@@ -985,13 +1077,20 @@ mod win_com {
         limit: usize,
         existing_ids: &HashSet<String>,
         cache_base: &Path,
+        progress: &Option<ProgressCallback>,
     ) -> Result<OutlookLocalSyncBatch, String> {
+        let t_total = Instant::now();
         std::fs::create_dir_all(cache_base).map_err(|e| e.to_string())?;
-        let (_guard, ol, ns) = open_outlook_namespace()?;
+        let (_guard, ol, ns) = open_outlook_namespace_with_log(progress)?;
 
         let target_email = email.trim();
         let matched = find_account(&ns, target_email);
         if !target_email.is_empty() && matched.is_none() {
+            emit_progress(
+                progress,
+                "warn",
+                format!("COM: Account '{target_email}' not found in Classic Outlook profile."),
+            );
             return Ok(OutlookLocalSyncBatch {
                 messages: Vec::new(),
                 remaining_unsynced: 0,
@@ -1003,12 +1102,24 @@ mod win_com {
             .and_then(|e| e.get_i32("Count"))
             .map(|c| c == 0)
             .unwrap_or(true);
+        let wait_ms = if was_headless { 2500 } else { 800 };
+        emit_progress(
+            progress,
+            "step",
+            format!(
+                "COM: SendAndReceive ({}) + waiting {}ms...",
+                if was_headless { "headless background" } else { "Outlook window open" },
+                wait_ms
+            ),
+        );
+        let t_sr = Instant::now();
         let _ = ns.call("SendAndReceive", &[VARIANT::from(false)]);
-        std::thread::sleep(std::time::Duration::from_millis(if was_headless {
-            2500
-        } else {
-            800
-        }));
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+        emit_progress(
+            progress,
+            "info",
+            format!("COM: SendAndReceive finished ({}ms).", t_sr.elapsed().as_millis()),
+        );
 
         let store = matched
             .as_ref()
@@ -1028,25 +1139,41 @@ mod win_com {
         let mut seen_in_batch: HashSet<String> = HashSet::new();
 
         for (triage_key, sort_prop, folder_limit) in folder_specs {
+            let t_folder = Instant::now();
             let Some(folder_obj) = resolve_outlook_folder(&ns, store.as_ref(), triage_key) else {
                 continue;
             };
             let Ok(items) = folder_obj.get_obj("Items") else {
                 continue;
             };
+            let t_sort = Instant::now();
             if items
                 .call("Sort", &[v_str(sort_prop), VARIANT::from(true)])
                 .is_err()
             {
                 let _ = items.call("Sort", &[v_str("[ReceivedTime]"), VARIANT::from(true)]);
             }
+            let sort_ms = t_sort.elapsed().as_millis();
 
             let total = items.get_i32("Count").unwrap_or(0).max(0) as usize;
             if total == 0 {
+                emit_progress(
+                    progress,
+                    "info",
+                    format!("COM: Folder '{triage_key}' is empty ({}ms).", t_folder.elapsed().as_millis()),
+                );
                 continue;
             }
             let max_scan = total.min((folder_limit * 4).max(200));
             let mut folder_fetched = 0usize;
+            let mut folder_remaining = 0usize;
+            emit_progress(
+                progress,
+                "step",
+                format!(
+                    "COM: Scanning '{triage_key}' (total {total}, sort {sort_ms}ms, scanning top {max_scan})..."
+                ),
+            );
 
             for i in 1..=(max_scan as i32) {
                 let Ok(item) = items.item(i) else { continue };
@@ -1063,6 +1190,7 @@ mod win_com {
                 }
                 if folder_fetched >= folder_limit {
                     remaining_unsynced += 1;
+                    folder_remaining += 1;
                     continue;
                 }
 
@@ -1165,7 +1293,26 @@ mod win_com {
                     conversation_id,
                 });
             }
+            emit_progress(
+                progress,
+                "info",
+                format!(
+                    "COM: Folder '{triage_key}' done — +{folder_fetched} new, {folder_remaining} remaining ({}ms).",
+                    t_folder.elapsed().as_millis()
+                ),
+            );
         }
+
+        emit_progress(
+            progress,
+            "info",
+            format!(
+                "COM: Fetch batch complete — {} fetched, {} remaining ({}ms total).",
+                messages.len(),
+                remaining_unsynced,
+                t_total.elapsed().as_millis()
+            ),
+        );
 
         Ok(OutlookLocalSyncBatch {
             messages,
@@ -1759,15 +1906,56 @@ pub fn fetch_unsynced_messages(
     existing_ids: &HashSet<String>,
     cache_base: &Path,
 ) -> Result<OutlookLocalSyncBatch, String> {
+    fetch_unsynced_messages_with_progress(email, limit, existing_ids, cache_base, None)
+}
+
+#[cfg(target_os = "windows")]
+pub fn fetch_unsynced_messages_with_progress(
+    email: &str,
+    limit: usize,
+    existing_ids: &HashSet<String>,
+    cache_base: &Path,
+    progress: Option<ProgressCallback>,
+) -> Result<OutlookLocalSyncBatch, String> {
     let email_c = email.to_string();
     let existing = existing_ids.clone();
     let cache = cache_base.to_path_buf();
+    let progress_com = progress.clone();
     match win_com::run_on_sta_thread(move || {
-        win_com::fetch_unsynced_messages(&email_c, limit, &existing, &cache)
+        win_com::fetch_unsynced_messages(&email_c, limit, &existing, &cache, &progress_com)
     }) {
         Ok(v) => Ok(v),
         Err(e) if win_com::should_fallback_out_of_proc(&e) => {
-            ps_fallback::fetch_unsynced_messages(email, limit, existing_ids, cache_base)
+            let first_line = e.lines().next().unwrap_or(&e);
+            emit_progress(
+                &progress,
+                "warn",
+                format!("COM: Native COM failed ({first_line}); retrying via PowerShell COM fallback..."),
+            );
+            let t_ps = Instant::now();
+            let res = ps_fallback::fetch_unsynced_messages(email, limit, existing_ids, cache_base);
+            match &res {
+                Ok(b) => emit_progress(
+                    &progress,
+                    "info",
+                    format!(
+                        "PowerShell COM fallback finished in {}ms ({} fetched, {} remaining).",
+                        t_ps.elapsed().as_millis(),
+                        b.messages.len(),
+                        b.remaining_unsynced
+                    ),
+                ),
+                Err(pe) => emit_progress(
+                    &progress,
+                    "error",
+                    format!(
+                        "PowerShell COM fallback failed after {}ms: {}",
+                        t_ps.elapsed().as_millis(),
+                        pe.lines().next().unwrap_or(pe)
+                    ),
+                ),
+            }
+            res
         }
         Err(e) => Err(e),
     }
